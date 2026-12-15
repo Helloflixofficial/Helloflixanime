@@ -2,9 +2,43 @@ import { createContext, useContext, useState, useEffect, useCallback, type React
 import { getAuthErrorMessage, supabase } from "@/integrations/supabase/client";
 import type { User, Session } from "@supabase/supabase-js";
 
+export interface GuestProfile {
+  id: string;
+  username: string;
+  createdAt: number;
+}
+
+const GUEST_STORAGE_KEY = "anivexa_guest_account";
+
+const getOrCreateGuestProfile = (): GuestProfile => {
+  try {
+    const raw = localStorage.getItem(GUEST_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as GuestProfile;
+      if (parsed?.id && parsed?.username) return parsed;
+    }
+  } catch {
+    // Ignore parse error
+  }
+  const suffix = Math.floor(1000 + Math.random() * 9000);
+  const created: GuestProfile = {
+    id: `guest-${Date.now().toString(36)}`,
+    username: `Viewer #${suffix}`,
+    createdAt: Date.now(),
+  };
+  try {
+    localStorage.setItem(GUEST_STORAGE_KEY, JSON.stringify(created));
+  } catch {
+    // Ignore storage error
+  }
+  return created;
+};
+
 interface AuthContextType {
   user: User | null;
   session: Session | null;
+  guestProfile: GuestProfile;
+  updateGuestProfile: (patch: Partial<GuestProfile>) => void;
   loading: boolean;
   signOut: () => Promise<void>;
 }
@@ -12,6 +46,8 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType>({
   user: null,
   session: null,
+  guestProfile: { id: "guest-local", username: "Viewer", createdAt: 0 },
+  updateGuestProfile: () => {},
   loading: true,
   signOut: async () => {},
 });
@@ -31,7 +67,20 @@ const APP_STORAGE_KEYS = [
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [session, setSession] = useState<Session | null>(null);
+  const [guestProfile, setGuestProfile] = useState<GuestProfile>(getOrCreateGuestProfile);
   const [loading, setLoading] = useState(true);
+
+  const updateGuestProfile = useCallback((patch: Partial<GuestProfile>) => {
+    setGuestProfile((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        localStorage.setItem(GUEST_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage error
+      }
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -51,9 +100,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     const resolveSession = async () => {
       try {
-        // Supabase handles implicit and PKCE callback URLs during client
-        // initialization because detectSessionInUrl is enabled in the client.
-        // getSession waits for that initialization before returning.
         const { data, error } = await supabase.auth.getSession();
         if (error) throw error;
         if (!mounted) return;
@@ -62,7 +108,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setUser(data.session?.user ?? null);
       } catch (error) {
         if (mounted) {
-          console.error('Auth session initialization failed:', getAuthErrorMessage(error));
+          console.error("Auth session initialization failed:", getAuthErrorMessage(error));
           setSession(null);
           setUser(null);
         }
@@ -85,22 +131,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(async () => {
     try {
-      // Sign out from Supabase first — this properly cleans up the sb-* auth token
       await supabase.auth.signOut({ scope: "global" });
     } catch (err) {
       console.error("AuthProvider: signOut error:", err);
     }
 
-    // Only clear app-specific keys after signOut has cleaned up auth tokens
     APP_STORAGE_KEYS.forEach((key) => localStorage.removeItem(key));
     sessionStorage.clear();
 
-    // Force full page reload to clear all in-memory state
     window.location.href = "/auth";
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, session, loading, signOut }}>
+    <AuthContext.Provider value={{ user, session, guestProfile, updateGuestProfile, loading, signOut }}>
       {children}
     </AuthContext.Provider>
   );

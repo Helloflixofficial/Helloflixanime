@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import AnimeCard from "@/components/AnimeCard";
-import { getAnimeByCategory } from "@/services/animeApi";
+import { getAniVexaByFormat } from "@/services/anilistCatalog";
 import type { AnimeBasic } from "@/types/anime";
 
 const TVSeries = () => {
@@ -15,7 +15,7 @@ const TVSeries = () => {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    getAnimeByCategory("all", 1)
+    getAniVexaByFormat("TV", 1)
       .then((result) => setSeries(result.data || []))
       .catch((error) => console.error("Failed to fetch series:", error))
       .finally(() => setLoading(false));

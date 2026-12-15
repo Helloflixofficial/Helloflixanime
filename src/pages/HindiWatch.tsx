@@ -18,12 +18,14 @@ import {
   fetchDeltaEpisodes,
   fetchDeltaInfo,
   fetchDeltaWatch,
+  getPreferredDeltaSource,
   mapDeltaSubtitles,
   type DeltaEpisode,
   type DeltaInfoResponse,
   type DeltaSource,
   type DeltaWatchResponse,
 } from "@/services/hindiApi";
+import { getPreferredAudioMode } from "@/services/anivexaApi";
 import { getAniVexaAnimeInfo, type AniVexaAnimeInfo } from "@/services/anilistCatalog";
 import AniVexaVideo, {
   getPreferredPlayer,
@@ -39,10 +41,14 @@ export default function HindiWatch() {
   const [params, setParams] = useSearchParams();
 
   const [source, setSource] = useState<DeltaSource>(
-    (params.get("source") as DeltaSource) || "desidub",
+    (params.get("source") as DeltaSource) || getPreferredDeltaSource(),
   );
   const [mode, setMode] = useState<"sub" | "dub">(
-    params.get("type") === "sub" ? "sub" : "dub",
+    params.get("type") === "sub" || params.get("type") === "dub"
+      ? (params.get("type") as "sub" | "dub")
+      : getPreferredAudioMode() === "sub"
+        ? "sub"
+        : "dub",
   );
   const [episodeNum, setEpisodeNum] = useState(Number(params.get("ep") || 1));
   const [selectedServerName, setSelectedServerName] = useState<string>("");

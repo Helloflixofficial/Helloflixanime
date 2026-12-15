@@ -19,6 +19,8 @@ import { getAniVexaAnimeInfo, type AniVexaAnimeInfo } from "@/services/anilistCa
 import {
   getAniVexaEpisodesWithFallback,
   getAniVexaMap,
+  getPreferredAudioMode,
+  getPreferredProvider,
   type AniVexaEpisode,
   type AniVexaMapData,
   type AniVexaProvider,
@@ -50,7 +52,8 @@ export default function AnimeDetails() {
   const [info, setInfo] = useState<AniVexaAnimeInfo | null>(null);
   const [mapData, setMapData] = useState<AniVexaMapData | null>(null);
   const [episodes, setEpisodes] = useState<AniVexaEpisode[]>([]);
-  const [resolvedProvider, setResolvedProvider] = useState<AniVexaProvider>("animegg");
+  const [resolvedProvider, setResolvedProvider] = useState<AniVexaProvider>(getPreferredProvider);
+  const preferredAudio = getPreferredAudioMode();
   const [loading, setLoading] = useState(true);
   const [loadingEpisodes, setLoadingEpisodes] = useState(true);
   const [activeTab, setActiveTab] = useState<"overview" | "relations" | "info" | "suggestions">("overview");
@@ -76,7 +79,7 @@ export default function AnimeDetails() {
       .then(setMapData)
       .catch(() => setMapData(null));
 
-    getAniVexaEpisodesWithFallback(id, "animegg", "sub")
+    getAniVexaEpisodesWithFallback(id, getPreferredProvider(), preferredAudio)
       .then(({ episodes: eps, provider }) => {
         setEpisodes(eps);
         setResolvedProvider(provider);
@@ -164,7 +167,7 @@ export default function AnimeDetails() {
 
               <div className="flex gap-2">
                 <Link
-                  to={`/anivexa/${id}?provider=${resolvedProvider}&type=sub&ep=${episodes[0]?.number || 1}`}
+                  to={`/anivexa/${id}?provider=${resolvedProvider}&type=${preferredAudio}&ep=${episodes[0]?.number || 1}`}
                   className="flex h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-primary text-sm font-bold text-primary-foreground shadow-lg transition hover:brightness-110"
                 >
                   <Play className="h-4 w-4 fill-current" /> Watch Now

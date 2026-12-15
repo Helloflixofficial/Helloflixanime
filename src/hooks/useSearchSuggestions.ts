@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { searchAnime } from "@/services/animeApi";
+import { searchAniListCatalog } from "@/services/anilistCatalog";
 
 export interface SearchResult {
   id: string;
@@ -29,13 +29,12 @@ export const useSearchSuggestions = (query: string, delay = 400) => {
     setIsLoading(true);
 
     const timeout = setTimeout(async () => {
-      // Cancel previous request
       abortRef.current?.abort();
       abortRef.current = new AbortController();
 
       try {
-        const data = await searchAnime(trimmed, 1);
-        const results: SearchResult[] = (data?.data || []).slice(0, 8).map((item: any) => ({
+        const data = await searchAniListCatalog(trimmed, 1, 8, abortRef.current.signal);
+        const results: SearchResult[] = (data?.data || []).slice(0, 8).map((item) => ({
           id: item.id,
           title: item.title,
           poster: item.poster,
@@ -44,7 +43,7 @@ export const useSearchSuggestions = (query: string, delay = 400) => {
         }));
         setSuggestions(results);
       } catch {
-        // ignore aborted
+        // Ignore aborted or failed requests
       } finally {
         setIsLoading(false);
       }

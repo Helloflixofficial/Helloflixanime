@@ -230,6 +230,195 @@ const mapMedia = (media: AniListMedia): AnimeBasic => ({
   ongoing: media.status === "RELEASING",
 });
 
+const SEARCH_ANIME_QUERY = `
+  query AniListSearchCatalog($search: String!, $page: Int!, $perPage: Int!) {
+    Page(page: $page, perPage: $perPage) {
+      pageInfo { hasNextPage }
+      media(type: ANIME, search: $search, sort: [POPULARITY_DESC, SEARCH_MATCH]) {
+        id
+        title { romaji english native }
+        coverImage { extraLarge large }
+        bannerImage
+        description(asHtml: false)
+        format
+        status
+        episodes
+        averageScore
+        startDate { year }
+        genres
+      }
+    }
+  }
+`;
+
+export const ANILIST_GENRES = [
+  "Action",
+  "Adventure",
+  "Comedy",
+  "Drama",
+  "Ecchi",
+  "Fantasy",
+  "Horror",
+  "Mahou Shoujo",
+  "Mecha",
+  "Music",
+  "Mystery",
+  "Psychological",
+  "Romance",
+  "Sci-Fi",
+  "Slice of Life",
+  "Sports",
+  "Supernatural",
+  "Thriller",
+] as const;
+
+const ADVANCED_SEARCH_QUERY = `
+  query AniListAdvancedSearch(
+    $page: Int!
+    $perPage: Int!
+    $search: String
+    $genre: String
+    $format: MediaFormat
+    $status: MediaStatus
+    $seasonYear: Int
+    $sort: [MediaSort]
+  ) {
+    Page(page: $page, perPage: $perPage) {
+      pageInfo { hasNextPage }
+      media(
+        type: ANIME
+        search: $search
+        genre: $genre
+        format: $format
+        status: $status
+        seasonYear: $seasonYear
+        sort: $sort
+      ) {
+        id
+        title { romaji english native }
+        coverImage { extraLarge large }
+        bannerImage
+        description(asHtml: false)
+        format
+        status
+        episodes
+        averageScore
+        startDate { year }
+        genres
+      }
+    }
+  }
+`;
+
+export const advancedSearchAniList = async ({
+  query,
+  genre,
+  format,
+  status,
+  year,
+  sort = "popular",
+  page = 1,
+  perPage = 24,
+}: {
+  query?: string;
+  genre?: string;
+  format?: string;
+  status?: string;
+  year?: string;
+  sort?: string;
+  page?: number;
+  perPage?: number;
+}) => {
+  if (!api) {
+    return { data: [] as AnimeBasic[], hasNextPage: false };
+  }
+
+  const trimmed = query?.trim();
+  if (trimmed && /^\d+$/.test(trimmed)) {
+    try {
+      const info = await getAniVexaAnimeInfo(Number(trimmed));
+      return { data: [info.anime], hasNextPage: false };
+    } catch {
+      // Fall through
+    }
+  }
+
+  const sortMap: Record<string, string[]> = {
+    popular: ["POPULARITY_DESC"],
+    rated: ["SCORE_DESC"],
+    newest: ["START_DATE_DESC", "POPULARITY_DESC"],
+    oldest: ["START_DATE"],
+    az: ["TITLE_ROMAJI"],
+    za: ["TITLE_ROMAJI_DESC"],
+  };
+
+  const variables: Record<string, unknown> = {
+    page,
+    perPage,
+    sort: sortMap[sort] || (trimmed ? ["SEARCH_MATCH", "POPULARITY_DESC"] : ["POPULARITY_DESC"]),
+  };
+  if (trimmed) variables.search = trimmed;
+  if (genre && genre !== "all") variables.genre = genre;
+  if (format && format !== "all") variables.format = format.toUpperCase();
+  if (status && status !== "all") variables.status = status.toUpperCase();
+  if (year && year !== "all" && /^\d{4}$/.test(year)) variables.seasonYear = Number(year);
+
+  const { data } = await api.post("", {
+    query: ADVANCED_SEARCH_QUERY,
+    variables,
+  });
+  const pageData = data?.data?.Page;
+  return {
+    data: Array.isArray(pageData?.media) ? pageData.media.map(mapMedia) : [],
+    hasNextPage: Boolean(pageData?.pageInfo?.hasNextPage),
+  };
+};
+
+export const searchAniListCatalog = async (
+  query: string,
+  page = 1,
+  perPage = 24,
+  signal?: AbortSignal,
+) => {
+  const trimmed = query.trim();
+  if (!api || !trimmed) {
+    return {
+      data: [] as AnimeBasic[],
+      hasNextPage: false,
+      source: "anilist" as const,
+    };
+  }
+
+  // If numeric AniList ID is entered directly, fetch that title via GraphQL
+  if (/^\d+$/.test(trimmed)) {
+    try {
+      const info = await getAniVexaAnimeInfo(Number(trimmed));
+      return {
+        data: [info.anime],
+        hasNextPage: false,
+        source: "anilist" as const,
+      };
+    } catch {
+      // Fall through to text search
+    }
+  }
+
+  const { data } = await api.post(
+    "",
+    {
+      query: SEARCH_ANIME_QUERY,
+      variables: { search: trimmed, page, perPage },
+    },
+    { signal },
+  );
+  const pageData = data?.data?.Page;
+  return {
+    data: Array.isArray(pageData?.media) ? pageData.media.map(mapMedia) : [],
+    hasNextPage: Boolean(pageData?.pageInfo?.hasNextPage),
+    source: "anilist" as const,
+  };
+};
+
 export const getAniListRecentlyAdded = async (page = 1, perPage = 24) => {
   if (!api) {
     return {
@@ -250,7 +439,9 @@ export const getAniListRecentlyAdded = async (page = 1, perPage = 24) => {
   };
 };
 
-export const getAniListByFormat = async (format: "MOVIE" | "TV", page = 1, perPage = 24) => {
+export type AniListFormat = "MOVIE" | "SPECIAL" | "OVA" | "ONA" | "TV" | "MUSIC";
+
+export const getAniListByFormat = async (format: AniListFormat, page = 1, perPage = 24) => {
   if (!api) {
     return {
       data: [],
@@ -261,6 +452,94 @@ export const getAniListByFormat = async (format: "MOVIE" | "TV", page = 1, perPa
   const { data } = await api.post("", {
     query: FORMAT_ANIME_QUERY,
     variables: { page, perPage, format },
+  });
+  const pageData = data?.data?.Page;
+  return {
+    data: Array.isArray(pageData?.media) ? pageData.media.map(mapMedia) : [],
+    hasNextPage: Boolean(pageData?.pageInfo?.hasNextPage),
+    source: "anilist" as const,
+  };
+};
+
+const CATEGORY_ANIME_QUERY = `
+  query AniListCategoryCatalog(
+    $page: Int!
+    $perPage: Int!
+    $sort: [MediaSort]
+    $status: MediaStatus
+    $format: MediaFormat
+    $countryOfOrigin: CountryCode
+  ) {
+    Page(page: $page, perPage: $perPage) {
+      pageInfo { hasNextPage }
+      media(
+        type: ANIME
+        sort: $sort
+        status: $status
+        format: $format
+        countryOfOrigin: $countryOfOrigin
+      ) {
+        id
+        title { romaji english native }
+        coverImage { extraLarge large }
+        bannerImage
+        description(asHtml: false)
+        format
+        status
+        episodes
+        averageScore
+        startDate { year }
+        genres
+      }
+    }
+  }
+`;
+
+export const getAniListByCategory = async (category: string, page = 1, perPage = 24) => {
+  if (!api) {
+    return {
+      data: [],
+      hasNextPage: false,
+      source: "anilist" as const,
+    };
+  }
+
+  const variables: Record<string, unknown> = { page, perPage, sort: ["POPULARITY_DESC"] };
+  switch (category.toLowerCase()) {
+    case "korean":
+      variables.countryOfOrigin = "KR";
+      break;
+    case "chinese":
+      variables.countryOfOrigin = "CN";
+      break;
+    case "trending":
+      variables.sort = ["TRENDING_DESC"];
+      break;
+    case "top-airing":
+      variables.status = "RELEASING";
+      break;
+    case "most-favorite":
+      variables.sort = ["FAVOURITES_DESC"];
+      break;
+    case "completed":
+      variables.status = "FINISHED";
+      variables.sort = ["END_DATE_DESC", "POPULARITY_DESC"];
+      break;
+    case "recently-added":
+    case "recently-updated":
+      variables.sort = ["UPDATED_AT_DESC", "ID_DESC"];
+      break;
+    case "animation-series":
+    case "all":
+      variables.format = "TV";
+      break;
+    default:
+      break;
+  }
+
+  const { data } = await api.post("", {
+    query: CATEGORY_ANIME_QUERY,
+    variables,
   });
   const pageData = data?.data?.Page;
   return {
@@ -288,7 +567,7 @@ export const getAniVexaRecentlyAdded = async (page = 1) => {
   };
 };
 
-export const getAniVexaByFormat = async (format: "MOVIE" | "TV", page = 1) => {
+export const getAniVexaByFormat = async (format: AniListFormat, page = 1) => {
   try {
     const result = await getAniListByFormat(format, page);
     if (result.data.length > 0) {

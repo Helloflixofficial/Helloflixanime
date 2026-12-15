@@ -13,6 +13,27 @@ import { getCustomization, saveCustomization, applyIconPack, type CustomizationS
 import { CustomizationCard } from "@/components/settings/CustomizationCard";
 import { applyUiPreferences, getUiPreferences, saveUiPreferences, type UiPreferences } from "@/services/uiPreferencesService";
 import { SidebarBgPicker, getCurrentSidebarBg, applySidebarBg, type SidebarBgOption } from "@/components/settings/SidebarBgPicker";
+import {
+  getPreferredPlayer,
+  PLAYER_ENGINES,
+  setPreferredPlayer,
+  type VideoPlayerEngine,
+} from "@/components/player/AniVexaVideo";
+import {
+  ANIVEXA_PROVIDERS,
+  getPreferredAudioMode,
+  getPreferredProvider,
+  setPreferredAudioMode,
+  setPreferredProvider,
+  type AniVexaMode,
+  type AniVexaProvider,
+} from "@/services/anivexaApi";
+import {
+  DELTA_SOURCES,
+  getPreferredDeltaSource,
+  setPreferredDeltaSource,
+  type DeltaSource,
+} from "@/services/hindiApi";
 
 type ThemeOption = "light" | "dark" | "emerald" | "crimson" | "sakura" | "cyber" | "ocean" | "inferno" | "kawaii";
 
@@ -69,6 +90,10 @@ const Settings = () => {
   const [customization, setCustomization] = useState<CustomizationSettings>(getCustomization);
   const [uiPrefs, setUiPrefs] = useState<UiPreferences>(getUiPreferences);
   const [sidebarBg, setSidebarBg] = useState<SidebarBgOption>(getCurrentSidebarBg);
+  const [defaultPlayer, setDefaultPlayer] = useState<VideoPlayerEngine>(getPreferredPlayer);
+  const [defaultProvider, setDefaultProvider] = useState<AniVexaProvider>(getPreferredProvider);
+  const [defaultAudio, setDefaultAudio] = useState<AniVexaMode>(getPreferredAudioMode);
+  const [defaultDeltaSource, setDefaultDeltaSource] = useState<DeltaSource>(getPreferredDeltaSource);
 
   // Load settings from DB on mount if logged in
   useEffect(() => {
@@ -344,6 +369,111 @@ const Settings = () => {
                 className="w-full"
               />
               <p className="text-sm text-muted-foreground mt-1">{volume[0]}%</p>
+            </div>
+
+            <div className="flex flex-col gap-2 border-t border-border/40 pt-4 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <label className="text-sm font-medium">Default Video Player</label>
+                <p className="text-sm text-muted-foreground">Choose your preferred ad-free player engine</p>
+              </div>
+              <Select
+                value={defaultPlayer}
+                onValueChange={(value) => {
+                  const next = value as VideoPlayerEngine;
+                  setDefaultPlayer(next);
+                  setPreferredPlayer(next);
+                  toast.success(`Default player set to ${PLAYER_ENGINES.find((p) => p.id === next)?.label}`);
+                }}
+              >
+                <SelectTrigger className="w-full sm:w-44">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {PLAYER_ENGINES.map((engine) => (
+                    <SelectItem key={engine.id} value={engine.id}>
+                      {engine.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <label className="text-sm font-medium">Default Server (AniVexa)</label>
+                <p className="text-sm text-muted-foreground">Primary server checked first when opening an episode</p>
+              </div>
+              <Select
+                value={defaultProvider}
+                onValueChange={(value) => {
+                  const next = value as AniVexaProvider;
+                  setDefaultProvider(next);
+                  setPreferredProvider(next);
+                  toast.success(`Default server set to ${next}`);
+                }}
+              >
+                <SelectTrigger className="w-full capitalize sm:w-44">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {ANIVEXA_PROVIDERS.map((prov) => (
+                    <SelectItem key={prov} value={prov} className="capitalize">
+                      {prov}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <label className="text-sm font-medium">Default Hindi / Multi Server</label>
+                <p className="text-sm text-muted-foreground">Primary source used on the Hindi & English player</p>
+              </div>
+              <Select
+                value={defaultDeltaSource}
+                onValueChange={(value) => {
+                  const next = value as DeltaSource;
+                  setDefaultDeltaSource(next);
+                  setPreferredDeltaSource(next);
+                  toast.success(`Default Hindi server set to ${next}`);
+                }}
+              >
+                <SelectTrigger className="w-full capitalize sm:w-44">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {DELTA_SOURCES.map((src) => (
+                    <SelectItem key={src} value={src} className="capitalize">
+                      {src}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <label className="text-sm font-medium">Default Audio (Sub / Dub)</label>
+                <p className="text-sm text-muted-foreground">Preferred audio track when starting playback</p>
+              </div>
+              <Select
+                value={defaultAudio}
+                onValueChange={(value) => {
+                  const next = value as AniVexaMode;
+                  setDefaultAudio(next);
+                  setPreferredAudioMode(next);
+                  toast.success(`Default audio set to ${next.toUpperCase()}`);
+                }}
+              >
+                <SelectTrigger className="w-full sm:w-44">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="sub">Sub (Japanese)</SelectItem>
+                  <SelectItem value="dub">Dub (English / Hindi)</SelectItem>
+                </SelectContent>
+              </Select>
             </div>
           </CardContent>
         </Card>

@@ -429,6 +429,45 @@ export const verifyWorkingVideoServers = async (
   return results.filter((r) => r.ok).map((r) => r.srv);
 };
 
+const DEFAULT_PROVIDER_KEY = "anivexa_default_provider";
+const DEFAULT_AUDIO_KEY = "anivexa_default_audio";
+
+export const getPreferredProvider = (): AniVexaProvider => {
+  try {
+    const saved = localStorage.getItem(DEFAULT_PROVIDER_KEY) as AniVexaProvider | null;
+    if (saved && ANIVEXA_PROVIDERS.includes(saved)) return saved;
+  } catch {
+    // Ignore storage errors
+  }
+  return "animegg";
+};
+
+export const setPreferredProvider = (provider: AniVexaProvider) => {
+  try {
+    localStorage.setItem(DEFAULT_PROVIDER_KEY, provider);
+  } catch {
+    // Ignore storage errors
+  }
+};
+
+export const getPreferredAudioMode = (): AniVexaMode => {
+  try {
+    const saved = localStorage.getItem(DEFAULT_AUDIO_KEY);
+    if (saved === "sub" || saved === "dub") return saved;
+  } catch {
+    // Ignore storage errors
+  }
+  return "sub";
+};
+
+export const setPreferredAudioMode = (mode: AniVexaMode) => {
+  try {
+    localStorage.setItem(DEFAULT_AUDIO_KEY, mode);
+  } catch {
+    // Ignore storage errors
+  }
+};
+
 export const getAniVexaStreamUrl = ({
   provider,
   anilistId,

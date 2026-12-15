@@ -8,6 +8,8 @@ import {
   type ReactNode,
 } from "react";
 import {
+  ANIVEXA_PROVIDERS,
+  getAniVexaEpisodes,
   resolveAniVexaPlayback,
   type AniVexaMode,
   type AniVexaProvider,
@@ -28,6 +30,7 @@ export interface DownloadItem {
   mode: AniVexaMode;
   quality: string;
   outputFormat: "MP4" | "MKV";
+  expectedEpisodes?: number;
   streamUrl?: string;
   serverName?: string;
   subtitles?: AniVexaSubtitle[];
@@ -55,6 +58,7 @@ export interface EnqueueDownloadInput {
   mode: AniVexaMode;
   quality: string;
   outputFormat: "MP4" | "MKV";
+  expectedEpisodes?: number;
   streamUrl?: string;
   serverName?: string;
   subtitles?: AniVexaSubtitle[];
@@ -98,12 +102,165 @@ const resolveUrl = (base: string, relative: string) => {
   }
 };
 
+const ANIVEXA_PROXY_URL = String(import.meta.env.VITE_ANIVEXA_PROXY_URL ?? "")
+  .trim()
+  .replace(/\/+$/, "");
+
+const isStreamFetchable = async (url: string, signal: AbortSignal): Promise<boolean> => {
+  try {
+    const rawTarget = unwrapProxyTarget(url)?.target || url;
+    const isHls = /\.m3u8(?:$|[?#])/i.test(rawTarget);
+    const res = await fetch(url, {
+      signal,
+      headers: isHls ? undefined : { Range: "bytes=0-1023" },
+    });
+    if (!res.ok) return false;
+    if (isHls) {
+      const text = await res.text();
+      if (!text.includes("#EXTM3U")) return false;
+    } else {
+      res.body?.cancel().catch(() => {});
+    }
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const buildLocalProxyUrl = (maybeProxied: string): string | null => {
+  if (!import.meta.env.DEV || !maybeProxied) return null;
+  const unwrapped = unwrapProxyTarget(maybeProxied);
+  const rawTarget = unwrapped?.target || maybeProxied;
+  const ref = unwrapped?.params.get("ref") || "";
+  const local = new URL("/__local-proxy", window.location.origin);
+  local.searchParams.set("url", rawTarget);
+  if (ref) local.searchParams.set("ref", ref);
+  return local.toString();
+};
+
+const findFallbackDownloadSource = async (
+  item: DownloadItem,
+  failedUrl: string | undefined,
+  episodeId: string | undefined,
+  signal: AbortSignal,
+): Promise<{
+  url: string;
+  serverName: string;
+  provider: AniVexaProvider;
+  subtitles?: AniVexaSubtitle[];
+} | null> => {
+  // 1. Try local dev proxy (bypasses Vercel 502/CORS) or AniVexa proxy if unproxied
+  if (failedUrl) {
+    const localUrl = buildLocalProxyUrl(failedUrl);
+    if (localUrl && (await isStreamFetchable(localUrl, signal))) {
+      return {
+        url: localUrl,
+        serverName: item.serverName || item.provider,
+        provider: item.provider,
+        subtitles: item.subtitles,
+      };
+    }
+    if (ANIVEXA_PROXY_URL && !unwrapProxyTarget(failedUrl)?.isProxied) {
+      const proxied = `${ANIVEXA_PROXY_URL}/proxy?url=${encodeURIComponent(failedUrl)}`;
+      if (await isStreamFetchable(proxied, signal)) {
+        return {
+          url: proxied,
+          serverName: item.serverName || item.provider,
+          provider: item.provider,
+          subtitles: item.subtitles,
+        };
+      }
+    }
+  }
+
+  // 2. Try other direct servers on the same provider
+  try {
+    const samePlayback = await resolveAniVexaPlayback({
+      provider: item.provider,
+      anilistId: item.anilistId,
+      mode: item.mode,
+      episode: item.episodeNumber,
+      episodeId,
+    });
+    for (const s of samePlayback.servers) {
+      if (!s.url || s.url === failedUrl) continue;
+      if (await isStreamFetchable(s.url, signal)) {
+        return {
+          url: s.url,
+          serverName: s.name || item.provider,
+          provider: item.provider,
+          subtitles: s.subtitles || samePlayback.subtitles,
+        };
+      }
+    }
+  } catch {
+    // Try other providers
+  }
+
+  // 3. Probe other AniVexa providers for a working direct stream
+  for (const altProvider of ANIVEXA_PROVIDERS) {
+    if (altProvider === item.provider || signal.aborted) continue;
+    try {
+      const epList = await getAniVexaEpisodes(item.anilistId, altProvider, item.mode);
+      if (epList.length === 0) continue;
+      if (
+        item.expectedEpisodes &&
+        item.expectedEpisodes <= 2 &&
+        epList.length > item.expectedEpisodes + 1
+      ) {
+        // Avoid accidentally downloading a different TV season with the same name when targeting a movie/OVA
+        continue;
+      }
+      const matchEp = epList.find((ep) => ep.number === item.episodeNumber);
+      if (!matchEp) continue;
+
+      const altPlayback = await resolveAniVexaPlayback({
+        provider: altProvider,
+        anilistId: item.anilistId,
+        mode: item.mode,
+        episode: item.episodeNumber,
+        episodeId: matchEp.id,
+      });
+      for (const s of altPlayback.servers) {
+        if (!s.url) continue;
+        if (await isStreamFetchable(s.url, signal)) {
+          return {
+            url: s.url,
+            serverName: `${s.name} (${altProvider})`,
+            provider: altProvider,
+            subtitles: s.subtitles || altPlayback.subtitles,
+          };
+        }
+        const localUrl = buildLocalProxyUrl(s.url);
+        if (localUrl && (await isStreamFetchable(localUrl, signal))) {
+          return {
+            url: localUrl,
+            serverName: `${s.name} (${altProvider})`,
+            provider: altProvider,
+            subtitles: s.subtitles || altPlayback.subtitles,
+          };
+        }
+      }
+    } catch {
+      // Try next provider
+    }
+  }
+
+  return null;
+};
+
 const unwrapProxyTarget = (maybeProxied: string) => {
   try {
     const parsed = new URL(maybeProxied, window.location.origin);
     const target = parsed.searchParams.get("url");
     return target
-      ? { isProxied: true, origin: parsed.origin, target, params: parsed.searchParams }
+      ? {
+          isProxied: true,
+          origin: parsed.origin,
+          pathname: parsed.pathname,
+          target,
+          params: parsed.searchParams,
+        }
       : null;
   } catch {
     return null;
@@ -113,7 +270,7 @@ const unwrapProxyTarget = (maybeProxied: string) => {
 const rewrapProxyUrl = (templateUrl: string, newTarget: string) => {
   const unwrapped = unwrapProxyTarget(templateUrl);
   if (!unwrapped) return newTarget;
-  const next = new URL(`${unwrapped.origin}/proxy`);
+  const next = new URL(`${unwrapped.origin}${unwrapped.pathname}`);
   unwrapped.params.forEach((value, key) => {
     next.searchParams.set(key, key === "url" ? newTarget : value);
   });
@@ -217,6 +374,32 @@ export function DownloadManagerProvider({ children }: { children: ReactNode }) {
           updateItem(item.id, { streamUrl: sourceUrl, serverName, subtitles: resolvedSubtitles });
         }
 
+        // Verify the stream is actually reachable (avoid HTTP 403); auto-fallback if blocked
+        if (!(await isStreamFetchable(sourceUrl, controller.signal)) && !controller.signal.aborted) {
+          updateItem(item.id, { statusText: "Stream blocked — finding working server..." });
+          const fallback = await findFallbackDownloadSource(
+            item,
+            sourceUrl,
+            episodeIdMapRef.current.get(item.id),
+            controller.signal,
+          );
+          if (fallback) {
+            sourceUrl = fallback.url;
+            serverName = fallback.serverName;
+            resolvedSubtitles = fallback.subtitles;
+            updateItem(item.id, {
+              streamUrl: sourceUrl,
+              serverName,
+              provider: fallback.provider,
+              subtitles: resolvedSubtitles,
+            });
+          } else {
+            throw new Error(
+              "Stream is IP-locked (403) or embed-only across matching providers; open the embed player to download.",
+            );
+          }
+        }
+
         const targetInfo = unwrapProxyTarget(sourceUrl);
         const rawTarget = targetInfo?.target || sourceUrl;
         const isHls = /\.m3u8(?:$|[?#])/i.test(rawTarget);
@@ -311,7 +494,10 @@ export function DownloadManagerProvider({ children }: { children: ReactNode }) {
                   variants.find((v) => v.res === item.quality) ||
                   variants.sort((a, b) => b.bandwidth - a.bandwidth)[0];
                 playlistUrl = matched.url;
-                playlistText = await fetch(playlistUrl, { signal: controller.signal }).then((r) => r.text());
+                playlistText = await fetch(playlistUrl, { signal: controller.signal }).then((r) => {
+                  if (!r.ok) throw new Error(`Playlist HTTP ${r.status}`);
+                  return r.text();
+                });
               }
             }
 
@@ -339,18 +525,44 @@ export function DownloadManagerProvider({ children }: { children: ReactNode }) {
           let lastTick = performance.now();
           let bytesSinceTick = 0;
 
-          for (let i = resumeState.nextIndex; i < totalSegs; i++) {
+          const fetchSegmentWithRetry = async (url: string, idx: number): Promise<Uint8Array> => {
+            let lastErr: unknown;
+            for (let attempt = 0; attempt < 3; attempt++) {
+              if (controller.signal.aborted) {
+                throw new DOMException("Aborted", "AbortError");
+              }
+              try {
+                const segRes = await fetch(url, { signal: controller.signal });
+                if (!segRes.ok) throw new Error(`Segment ${idx + 1} HTTP ${segRes.status}`);
+                return new Uint8Array(await segRes.arrayBuffer());
+              } catch (err) {
+                if ((err as DOMException)?.name === "AbortError") throw err;
+                lastErr = err;
+                await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+              }
+            }
+            throw lastErr instanceof Error ? lastErr : new Error(`Segment ${idx + 1} failed`);
+          };
+
+          const CONCURRENCY = 3;
+          for (let i = resumeState.nextIndex; i < totalSegs; i += CONCURRENCY) {
             if (controller.signal.aborted) {
               throw new DOMException("Aborted", "AbortError");
             }
-            const segRes = await fetch(resumeState.segmentUrls[i], { signal: controller.signal });
-            if (!segRes.ok) throw new Error(`Segment ${i + 1} failed`);
-            const buf = new Uint8Array(await segRes.arrayBuffer());
+            const batchIndices: number[] = [];
+            for (let j = i; j < Math.min(i + CONCURRENCY, totalSegs); j++) {
+              batchIndices.push(j);
+            }
+            const batchBufs = await Promise.all(
+              batchIndices.map((idx) => fetchSegmentWithRetry(resumeState.segmentUrls[idx], idx)),
+            );
 
-            resumeState.buffers.push(buf);
-            resumeState.nextIndex = i + 1;
-            resumeState.bytesSoFar += buf.byteLength;
-            bytesSinceTick += buf.byteLength;
+            for (const buf of batchBufs) {
+              resumeState.buffers.push(buf);
+              resumeState.bytesSoFar += buf.byteLength;
+              bytesSinceTick += buf.byteLength;
+            }
+            resumeState.nextIndex = batchIndices[batchIndices.length - 1] + 1;
 
             const now = performance.now();
             const dt = (now - lastTick) / 1000;
@@ -360,14 +572,15 @@ export function DownloadManagerProvider({ children }: { children: ReactNode }) {
               bytesSinceTick = 0;
             }
 
-            const pct = Math.round(((i + 1) / totalSegs) * 100);
+            const doneCount = resumeState.nextIndex;
+            const pct = Math.round((doneCount / totalSegs) * 100);
             updateItem(item.id, {
               progress: pct,
               downloadedBytes: resumeState.bytesSoFar,
-              segmentsDone: i + 1,
+              segmentsDone: doneCount,
               segmentsTotal: totalSegs,
               ...(speed !== undefined ? { speedBps: speed } : {}),
-              statusText: `Muxing segment ${i + 1}/${totalSegs}...`,
+              statusText: `Muxing segment ${doneCount}/${totalSegs}...`,
             });
           }
 
@@ -457,6 +670,7 @@ export function DownloadManagerProvider({ children }: { children: ReactNode }) {
       mode: input.mode,
       quality: input.quality,
       outputFormat: input.outputFormat,
+      expectedEpisodes: input.expectedEpisodes,
       streamUrl: input.streamUrl,
       serverName: input.serverName,
       subtitles: input.subtitles,
@@ -488,6 +702,7 @@ export function DownloadManagerProvider({ children }: { children: ReactNode }) {
         mode: input.mode,
         quality: input.quality,
         outputFormat: input.outputFormat,
+        expectedEpisodes: input.expectedEpisodes,
         streamUrl: input.streamUrl,
         serverName: input.serverName,
         subtitles: input.subtitles,

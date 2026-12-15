@@ -3,9 +3,18 @@ import { ArrowLeft, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useNavigate, useParams } from "react-router-dom";
 import AnimeCard from "@/components/AnimeCard";
-import { getAnimeByCategory, getCategoryTitle } from "@/services/animeApi";
-import { getAniVexaByFormat } from "@/services/anilistCatalog";
+import { getCategoryTitle } from "@/services/animeApi";
+import { getAniListByCategory, getAniVexaByFormat, type AniListFormat } from "@/services/anilistCatalog";
 import type { AnimeBasic } from "@/types/anime";
+
+const FORMAT_MAP: Record<string, { format: AniListFormat; title: string }> = {
+  movie: { format: "MOVIE", title: "Anime Movies" },
+  special: { format: "SPECIAL", title: "Anime Specials" },
+  ova: { format: "OVA", title: "OVA Anime" },
+  ona: { format: "ONA", title: "ONA Anime" },
+  tv: { format: "TV", title: "TV Anime Series" },
+  music: { format: "MUSIC", title: "Music Anime" },
+};
 
 const CategoryPage = () => {
   const { category = "all", format } = useParams<{ category: string; format?: string }>();
@@ -17,13 +26,16 @@ const CategoryPage = () => {
   const [loadingMore, setLoadingMore] = useState(false);
   const [filter, setFilter] = useState<"all" | "sub" | "dub">("all");
 
-  const aniVexaFormat = format?.toLowerCase() === "movie" ? "MOVIE" : format?.toLowerCase() === "tv" ? "TV" : undefined;
-  const title = aniVexaFormat === "MOVIE" ? "Anime Movies" : aniVexaFormat === "TV" ? "TV Anime Series" : getCategoryTitle(category);
+  const formatEntry = format ? FORMAT_MAP[format.toLowerCase()] : undefined;
+  const aniVexaFormat = formatEntry?.format;
+  const title = formatEntry?.title || getCategoryTitle(category);
 
   const fetchData = useCallback(async (pageNum: number, append = false) => {
     if (append) setLoadingMore(true); else setLoading(true);
     try {
-      const data = aniVexaFormat ? await getAniVexaByFormat(aniVexaFormat, pageNum) : await getAnimeByCategory(category, pageNum);
+      const data = aniVexaFormat
+        ? await getAniVexaByFormat(aniVexaFormat, pageNum)
+        : await getAniListByCategory(category, pageNum);
       const list = data?.data || [];
       if (append) {
         setAnimes(prev => [...prev, ...list]);
@@ -61,7 +73,7 @@ const CategoryPage = () => {
   });
 
   return (
-    <div className="container px-4 py-6 max-w-7xl">
+    <div className="mx-auto max-w-[1440px] px-3 py-6 sm:px-4 md:px-6 overflow-x-hidden">
       {/* Header */}
       <div className="flex items-center gap-3 mb-6 flex-wrap">
         <Button
@@ -72,7 +84,7 @@ const CategoryPage = () => {
         >
           <ArrowLeft className="h-5 w-5" />
         </Button>
-        <h1 className="text-2xl md:text-3xl font-bold">{title}</h1>
+        <h1 className="text-xl sm:text-2xl md:text-3xl font-bold">{title}</h1>
 
         {/* Sub/Dub/All */}
         <div className="flex gap-1.5 ml-auto">
@@ -98,7 +110,7 @@ const CategoryPage = () => {
 
       {!loading && (
         <>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 md:gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 gap-3">
             {filteredAnimes.map((anime) => {
               const subCount = anime.tvInfo?.episodeInfo?.sub || anime.tvInfo?.sub || 0;
               const dubCount = anime.tvInfo?.episodeInfo?.dub || anime.tvInfo?.dub || 0;
@@ -110,11 +122,12 @@ const CategoryPage = () => {
                   id={anime.id}
                   title={anime.title}
                   image={anime.poster}
+                  rating={anime.score}
                   episodes={totalEps}
                   type={anime.tvInfo?.showType || "TV"}
                   subtitle={subCount > 0 ? "SUB" : undefined}
                   isDubbed={dubCount > 0}
-                  linkPrefix={aniVexaFormat ? "/anivexa" : undefined}
+                  linkPrefix="/anime"
                 />
               );
             })}

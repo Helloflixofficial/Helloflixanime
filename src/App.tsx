@@ -84,8 +84,8 @@ const App = () => (
               <Route path="/type/:format" element={<CategoryPage />} />
               <Route path="/search" element={<SearchPage />} />
               <Route path="/contact" element={<Contact />} />
-              <Route path="/profile" element={<ProtectedRoute><Profile /></ProtectedRoute>} />
-              <Route path="/settings" element={<ProtectedRoute><Settings /></ProtectedRoute>} />
+              <Route path="/profile" element={<Profile />} />
+              <Route path="/settings" element={<Settings />} />
               <Route path="/auth" element={<Auth />} />
               <Route path="/reset-password" element={<ResetPassword />} />
               <Route path="/category/:category" element={<CategoryPage />} />

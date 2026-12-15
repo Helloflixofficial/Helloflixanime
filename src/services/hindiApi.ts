@@ -217,6 +217,26 @@ export const fetchDeltaWatch = async ({
   );
 };
 
+const DELTA_SOURCE_KEY = "delta_default_source";
+
+export const getPreferredDeltaSource = (): DeltaSource => {
+  try {
+    const saved = localStorage.getItem(DELTA_SOURCE_KEY) as DeltaSource | null;
+    if (saved && DELTA_SOURCES.includes(saved)) return saved;
+  } catch {
+    // Ignore storage errors
+  }
+  return "desidub";
+};
+
+export const setPreferredDeltaSource = (source: DeltaSource) => {
+  try {
+    localStorage.setItem(DELTA_SOURCE_KEY, source);
+  } catch {
+    // Ignore storage errors
+  }
+};
+
 export const mapDeltaSubtitles = (
   subs?: Array<{ url: string; lang?: string; default?: boolean }>,
 ): AniVexaSubtitle[] =>

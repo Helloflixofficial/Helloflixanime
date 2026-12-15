@@ -22,8 +22,11 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { cn } from "@/lib/utils";
 import {
   ANIVEXA_PROVIDERS,
+  getAniVexaEpisodes,
   getAniVexaEpisodesWithFallback,
   getAniVexaWatchUrl,
+  getPreferredAudioMode,
+  getPreferredProvider,
   resolveAniVexaPlayback,
   verifyWorkingProviders,
   verifyWorkingVideoServers,
@@ -41,6 +44,7 @@ import AniVexaVideo, {
   type VideoPlayerEngine,
 } from "@/components/player/AniVexaVideo";
 import AniVexaDownloadModal from "@/components/player/AniVexaDownloadModal";
+import { useDownloadManager } from "@/contexts/DownloadManagerContext";
 import { useToast } from "@/hooks/use-toast";
 
 export default function AniVexaPage() {
@@ -48,15 +52,20 @@ export default function AniVexaPage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const { toast } = useToast();
+  const { enqueueDownload, setWidgetVisible } = useDownloadManager();
 
   const lookupId = pathId || params.get("id") || "";
   const routeProviderParam = params.get("provider") as AniVexaProvider | null;
   const routeModeParam = params.get("type");
 
   const [provider, setProvider] = useState<AniVexaProvider>(
-    routeProviderParam && ANIVEXA_PROVIDERS.includes(routeProviderParam) ? routeProviderParam : "animegg",
+    routeProviderParam && ANIVEXA_PROVIDERS.includes(routeProviderParam)
+      ? routeProviderParam
+      : getPreferredProvider(),
   );
-  const [mode, setMode] = useState<AniVexaMode>(routeModeParam === "dub" ? "dub" : "sub");
+  const [mode, setMode] = useState<AniVexaMode>(
+    routeModeParam === "dub" || routeModeParam === "sub" ? routeModeParam : getPreferredAudioMode(),
+  );
   const [episode, setEpisode] = useState(Number(params.get("ep") || 1));
   const [episodes, setEpisodes] = useState<AniVexaEpisode[]>([]);
   const [loadingEpisodes, setLoadingEpisodes] = useState(false);
@@ -75,12 +84,12 @@ export default function AniVexaPage() {
   const [autoNext, setAutoNext] = useState(true);
   const [skipFiller, setSkipFiller] = useState(false);
   const [theatre, setTheatre] = useState(false);
-  const [flipped, setFlipped] = useState(false);
   const [showFullSynopsis, setShowFullSynopsis] = useState(false);
   const [showAllRecs, setShowAllRecs] = useState(false);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [bookmarked, setBookmarked] = useState(false);
   const [downloadOpen, setDownloadOpen] = useState(false);
+  const [downloadingDirect, setDownloadingDirect] = useState(false);
   const [playerEngine, setPlayerEngine] = useState<VideoPlayerEngine>(getPreferredPlayer);
   const [epRefreshKey, setEpRefreshKey] = useState(0);
   const [workingProviders, setWorkingProviders] = useState<AniVexaProvider[]>([...ANIVEXA_PROVIDERS]);
@@ -103,8 +112,12 @@ export default function AniVexaPage() {
 
   useEffect(() => {
     if (!pathId) return;
-    setProvider(routeProviderParam && ANIVEXA_PROVIDERS.includes(routeProviderParam) ? routeProviderParam : "animegg");
-    setMode(routeModeParam === "dub" ? "dub" : "sub");
+    setProvider(
+      routeProviderParam && ANIVEXA_PROVIDERS.includes(routeProviderParam)
+        ? routeProviderParam
+        : getPreferredProvider(),
+    );
+    setMode(routeModeParam === "dub" || routeModeParam === "sub" ? routeModeParam : getPreferredAudioMode());
     setEpisode(Number(params.get("ep") || 1));
     setEpisodes([]);
     setEpisodeError("");
@@ -261,6 +274,120 @@ export default function AniVexaPage() {
     return () => window.clearTimeout(timer);
   }, [activeSourceKind, activeSourceUrl, handlePlaybackError, loadingPlayback, streamReady]);
 
+  const handleDirectDownload = async () => {
+    if (!activeSourceUrl) {
+      toast({ title: "No video stream loaded yet", variant: "destructive" });
+      return;
+    }
+
+    const startDirectDownload = (opts: {
+      url: string;
+      serverName: string;
+      quality?: string;
+      targetProvider: AniVexaProvider;
+      subtitles?: AniVexaPlayback["subtitles"];
+      episodeId?: string;
+    }) => {
+      enqueueDownload({
+        anilistId: lookupId,
+        animeTitle: animeInfo?.anime.title || `AniList ${lookupId}`,
+        episodeNumber: episode,
+        episodeTitle: currentEpisode?.title,
+        thumbnail: animeInfo?.anime.poster || currentEpisode?.image,
+        provider: opts.targetProvider,
+        mode,
+        quality: opts.quality || "auto",
+        outputFormat: "MP4",
+        expectedEpisodes: animeInfo?.anime.episodes || episodes.length || undefined,
+        streamUrl: opts.url,
+        serverName: opts.serverName,
+        subtitles: opts.subtitles,
+        episodeId: opts.episodeId,
+      });
+      setWidgetVisible(true);
+      toast({
+        title: `Downloading Ep ${episode}`,
+        description: `Direct download started from ${opts.serverName}.`,
+      });
+    };
+
+    const directUrl = activeServer?.url || (activeSourceKind === "media" ? activeSourceUrl : "");
+    if (activeSourceKind !== "embed" && directUrl) {
+      startDirectDownload({
+        url: directUrl,
+        serverName: activeServer?.name || provider,
+        quality: activeServer?.quality,
+        targetProvider: provider,
+        subtitles: activeSubtitles,
+        episodeId: currentEpisode?.id,
+      });
+      return;
+    }
+
+    // Current server is an iframe embed (e.g. VOE): first check sibling servers on the same provider
+    const siblingDirect = [...displayedServers, ...(playback?.servers || [])].find((s) => Boolean(s.url));
+    if (siblingDirect?.url) {
+      startDirectDownload({
+        url: siblingDirect.url,
+        serverName: siblingDirect.name || provider,
+        quality: siblingDirect.quality,
+        targetProvider: provider,
+        subtitles: siblingDirect.subtitles || activeSubtitles,
+        episodeId: currentEpisode?.id,
+      });
+      return;
+    }
+
+    // Otherwise probe other working providers for a direct downloadable stream without leaving the page
+    setDownloadingDirect(true);
+    try {
+      const candidateProviders = workingProviders.filter((p) => p !== provider);
+      for (const altProvider of candidateProviders) {
+        try {
+          const epList = await getAniVexaEpisodes(lookupId, altProvider, mode);
+          if (epList.length === 0) continue;
+          const expectedEps = animeInfo?.anime.episodes || episodes.length;
+          if (expectedEps && expectedEps <= 2 && epList.length > expectedEps + 1) {
+            continue;
+          }
+          const matchEp = epList.find((ep) => ep.number === episode);
+          if (!matchEp) continue;
+
+          const altPlayback = await resolveAniVexaPlayback({
+            provider: altProvider,
+            anilistId: lookupId,
+            mode,
+            episode,
+            episodeId: matchEp.id,
+          });
+          const directServer = altPlayback.servers.find((s) => Boolean(s.url));
+          if (directServer?.url) {
+            startDirectDownload({
+              url: directServer.url,
+              serverName: `${directServer.name} (${altProvider})`,
+              quality: directServer.quality,
+              targetProvider: altProvider,
+              subtitles: directServer.subtitles || altPlayback.subtitles,
+              episodeId: matchEp.id,
+            });
+            return;
+          }
+        } catch {
+          // Try next provider
+        }
+      }
+
+      // No direct stream available on any provider: fall back to opening the embed page
+      window.open(activeSourceUrl, "_blank", "noopener,noreferrer");
+      toast({
+        title: "Opened embed player in new tab",
+        description: "All available servers for this episode are external embeds without a direct media stream.",
+      });
+    } finally {
+      setDownloadingDirect(false);
+    }
+  };
+
   const selectEpisode = (number: number) => {
     setEpisode(number);
     const next = new URLSearchParams(params);
@@ -329,7 +456,7 @@ export default function AniVexaPage() {
           )}
         >
           {/* Left / Main Column */}
-          <div className={cn("min-w-0 space-y-3", flipped && !theatre && "lg:order-2")}>
+          <div className="min-w-0 space-y-3">
             {/* Video Player Container */}
             <section className="overflow-hidden rounded-xl sm:rounded-2xl border border-border/50 bg-black shadow-2xl">
               <div className="relative aspect-video bg-black">
@@ -489,15 +616,17 @@ export default function AniVexaPage() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setFlipped((f) => !f)}
-                  className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium transition",
-                    flipped
-                      ? "border-white bg-white text-black"
-                      : "border-white/10 bg-white/[0.03] text-white/70 hover:text-white",
-                  )}
+                  onClick={handleDirectDownload}
+                  disabled={!activeSourceUrl || downloadingDirect}
+                  title="Download the currently playing video directly from this server"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-300 transition hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  Flip
+                  {downloadingDirect ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Download className="h-3 w-3" />
+                  )}
+                  {downloadingDirect ? "FINDING STREAM..." : "DOWNLOAD VIDEO"}
                 </button>
               </div>
             </div>
@@ -610,7 +739,7 @@ export default function AniVexaPage() {
                     onClick={() => setDownloadOpen(true)}
                     className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-300 hover:bg-emerald-500/25"
                   >
-                    <Download className="h-3.5 w-3.5" /> Download
+                    <Download className="h-3.5 w-3.5" /> DOWNLOAD MANAGER
                   </button>
                 </div>
               </div>
@@ -729,7 +858,7 @@ export default function AniVexaPage() {
 
           {/* Right Sidebar: Episodes + Next Release + Recommendations */}
           {!theatre && (
-            <aside className={cn("space-y-4", flipped && "lg:order-1")}>
+            <aside className="space-y-4">
               {/* EPISODES Panel */}
               <div className="rounded-2xl border border-white/[0.08] bg-[#0c0c0f] p-4 space-y-3">
                 <div className="flex items-center justify-between">

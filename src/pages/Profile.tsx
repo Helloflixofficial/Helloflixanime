@@ -59,7 +59,8 @@ interface DbProfile {
 }
 
 const Profile = () => {
-  const { user, loading, signOut } = useAuth();
+  const { user, guestProfile, updateGuestProfile, loading, signOut } = useAuth();
+  const [guestNameInput, setGuestNameInput] = useState(guestProfile.username);
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -290,7 +291,93 @@ const Profile = () => {
         </div>
       </div>
     );
-  if (!user) return null;
+  if (!user) {
+    return (
+      <div className="mx-auto max-w-3xl space-y-6 px-4 py-8">
+        <Card className="anime-card">
+          <CardHeader>
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-center gap-4">
+                <Avatar className="h-16 w-16 border-2 border-primary/40">
+                  <AvatarImage src={getDefaultAvatar(selectedAvatar)} alt={guestProfile.username} />
+                  <AvatarFallback>{guestProfile.username.slice(0, 2).toUpperCase()}</AvatarFallback>
+                </Avatar>
+                <div>
+                  <span className="inline-block rounded-full bg-primary/15 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-primary">
+                    Local Custom Account
+                  </span>
+                  <CardTitle className="mt-1 text-xl">{guestProfile.username}</CardTitle>
+                  <CardDescription>ID: {guestProfile.id} · Saved locally on this device</CardDescription>
+                </div>
+              </div>
+
+              <Button asChild variant="outline" size="sm">
+                <Link to="/auth">Sign in (Optional)</Link>
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-5">
+            <div>
+              <label className="mb-1.5 block text-xs font-medium text-muted-foreground">Display Name</label>
+              <div className="flex gap-2">
+                <Input
+                  value={guestNameInput}
+                  onChange={(e) => setGuestNameInput(e.target.value)}
+                  placeholder="Enter display name..."
+                  className="max-w-xs"
+                />
+                <Button
+                  type="button"
+                  onClick={() => {
+                    const trimmed = guestNameInput.trim();
+                    if (!trimmed) return;
+                    updateGuestProfile({ username: trimmed });
+                    toast({ title: "Local account updated" });
+                  }}
+                >
+                  Save Name
+                </Button>
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-2 block text-xs font-medium text-muted-foreground">Choose Local Avatar</label>
+              <div className="flex flex-wrap gap-2.5">
+                {DEFAULT_AVATARS.map((av) => (
+                  <button
+                    key={av.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedAvatar(av.id);
+                      localStorage.setItem("default_avatar", av.id);
+                      toast({ title: `Avatar changed to ${av.name}` });
+                    }}
+                    className={cn(
+                      "rounded-full border-2 p-0.5 transition",
+                      selectedAvatar === av.id ? "border-primary scale-105" : "border-transparent opacity-70 hover:opacity-100",
+                    )}
+                  >
+                    <img src={av.src} alt={av.name} className="h-12 w-12 rounded-full object-cover" />
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-2 border-t border-border/40 pt-4">
+              <Button asChild variant="default" size="sm">
+                <Link to="/settings">
+                  <SettingsIcon className="mr-1.5 h-4 w-4" /> Open Local Settings
+                </Link>
+              </Button>
+              <Button asChild variant="outline" size="sm">
+                <Link to="/downloads">Open Downloads</Link>
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
 
   const displayName =
     profile?.username ||
