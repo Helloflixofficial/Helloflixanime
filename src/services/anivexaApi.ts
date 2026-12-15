@@ -363,6 +363,72 @@ export const resolveAniVexaPlayback = async (params: {
   };
 };
 
+export const verifyWorkingProviders = async (
+  anilistId: string | number,
+  mode: AniVexaMode,
+  onProgress?: (working: AniVexaProvider[]) => void,
+): Promise<AniVexaProvider[]> => {
+  const baseUrl = ANIVEXA_API_URL;
+  if (!baseUrl) return [];
+
+  const working: AniVexaProvider[] = [];
+  await Promise.allSettled(
+    ANIVEXA_PROVIDERS.map(async (candidate) => {
+      try {
+        const data = await fetchJson<Record<string, unknown>>(
+          `${baseUrl}/episodes/${candidate}/${anilistId}?map=false`,
+          9000,
+        );
+        const episodes = extractProviderEpisodes(data, candidate, mode);
+        if (episodes.length > 0) {
+          working.push(candidate);
+          onProgress?.([...working]);
+        }
+      } catch {
+        // Provider failed or timed out; exclude from working list
+      }
+    }),
+  );
+
+  return ANIVEXA_PROVIDERS.filter((p) => working.includes(p));
+};
+
+export const testVideoServer = async (server: AniVexaServer, timeoutMs = 6000): Promise<boolean> => {
+  if (!server.url) {
+    return Boolean(server.embed && /^https?:\/\//i.test(server.embed));
+  }
+
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(server.url, {
+      method: "GET",
+      headers: { Range: "bytes=0-1023" },
+      signal: controller.signal,
+    });
+    const ok = res.ok || res.status === 206;
+    controller.abort();
+    return ok;
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+  }
+};
+
+export const verifyWorkingVideoServers = async (
+  servers: AniVexaServer[],
+): Promise<AniVexaServer[]> => {
+  if (servers.length === 0) return [];
+  const results = await Promise.all(
+    servers.map(async (srv) => ({
+      srv,
+      ok: await testVideoServer(srv, 6000),
+    })),
+  );
+  return results.filter((r) => r.ok).map((r) => r.srv);
+};
+
 export const getAniVexaStreamUrl = ({
   provider,
   anilistId,

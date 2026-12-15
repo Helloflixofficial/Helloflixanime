@@ -5,7 +5,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
-  Flag,
   Keyboard,
   LayoutGrid,
   List,
@@ -17,8 +16,6 @@ import {
   Share2,
   Sparkles,
   Star,
-  ThumbsDown,
-  ThumbsUp,
   Volume2,
 } from "lucide-react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
@@ -28,10 +25,13 @@ import {
   getAniVexaEpisodesWithFallback,
   getAniVexaWatchUrl,
   resolveAniVexaPlayback,
+  verifyWorkingProviders,
+  verifyWorkingVideoServers,
   type AniVexaEpisode,
   type AniVexaMode,
   type AniVexaPlayback,
   type AniVexaProvider,
+  type AniVexaServer,
 } from "@/services/anivexaApi";
 import { getAniVexaAnimeInfo, type AniVexaAnimeInfo } from "@/services/anilistCatalog";
 import AniVexaVideo, {
@@ -83,6 +83,23 @@ export default function AniVexaPage() {
   const [downloadOpen, setDownloadOpen] = useState(false);
   const [playerEngine, setPlayerEngine] = useState<VideoPlayerEngine>(getPreferredPlayer);
   const [epRefreshKey, setEpRefreshKey] = useState(0);
+  const [workingProviders, setWorkingProviders] = useState<AniVexaProvider[]>([...ANIVEXA_PROVIDERS]);
+  const [verifyingProviders, setVerifyingProviders] = useState(false);
+  const [verifiedServers, setVerifiedServers] = useState<AniVexaServer[] | null>(null);
+  const [verifyingServers, setVerifyingServers] = useState(false);
+  const [streamReady, setStreamReady] = useState(false);
+
+  const handleVideoReady = useCallback(() => setStreamReady(true), []);
+  const handleVideoEnded = useCallback(() => {
+    const idx = episodes.findIndex((ep) => ep.number === episode);
+    const upcoming = idx >= 0 && idx < episodes.length - 1 ? episodes[idx + 1] : null;
+    if (autoNext && upcoming) {
+      setEpisode(upcoming.number);
+      const next = new URLSearchParams(params);
+      next.set("ep", String(upcoming.number));
+      setParams(next, { replace: true });
+    }
+  }, [autoNext, episode, episodes, params, setParams]);
 
   useEffect(() => {
     if (!pathId) return;
@@ -145,22 +162,66 @@ export default function AniVexaPage() {
   }, [currentEpisode?.id, episode, lookupId, mode, provider]);
 
   useEffect(() => {
+    if (!lookupId) return;
+    let active = true;
+    setVerifyingProviders(true);
+    setWorkingProviders([...ANIVEXA_PROVIDERS]);
+    verifyWorkingProviders(lookupId, mode, (partial) => {
+      if (active && partial.length > 0) {
+        setWorkingProviders(ANIVEXA_PROVIDERS.filter((p) => partial.includes(p)));
+      }
+    })
+      .then((verified) => {
+        if (!active) return;
+        setWorkingProviders(verified);
+      })
+      .finally(() => {
+        if (active) setVerifyingProviders(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [lookupId, mode]);
+
+  useEffect(() => {
     if (!watchUrl) {
       setPlayback(null);
+      setVerifiedServers(null);
       setError("");
       return;
     }
     let active = true;
     setLoadingPlayback(true);
     setPlayback(null);
+    setVerifiedServers(null);
     setSelectedServer(0);
+    setStreamReady(false);
     setError("");
     resolveAniVexaPlayback({ provider, anilistId: lookupId, mode, episode, episodeId: currentEpisode?.id })
       .then((result) => {
-        if (active) setPlayback(result);
+        if (!active) return;
+        setPlayback(result);
+        setVerifyingServers(true);
+        verifyWorkingVideoServers(result.servers)
+          .then((working) => {
+            if (!active) return;
+            setVerifiedServers(working);
+            if (working.length > 0) {
+              setSelectedServer(0);
+            } else {
+              const nextProv = workingProviders.find((p) => p !== provider);
+              if (nextProv) setProvider(nextProv);
+            }
+          })
+          .finally(() => {
+            if (active) setVerifyingServers(false);
+          });
       })
       .catch((reason: Error) => {
-        if (active) setError(reason.message || "This server did not return a playable stream.");
+        if (!active) return;
+        setError(reason.message || "This server did not return a playable stream.");
+        const nextProv = workingProviders.find((p) => p !== provider);
+        if (nextProv) setProvider(nextProv);
       })
       .finally(() => {
         if (active) setLoadingPlayback(false);
@@ -170,19 +231,35 @@ export default function AniVexaPage() {
     };
   }, [currentEpisode?.id, episode, lookupId, mode, provider, watchUrl]);
 
-  const activeServer = playback?.servers[selectedServer];
+  const displayedServers = verifiedServers ?? playback?.servers ?? [];
+  const activeServer = displayedServers[selectedServer];
   const activeSourceUrl = activeServer?.embed || activeServer?.url || playback?.url || "";
   const activeSourceKind = activeServer?.embed ? "embed" : activeServer?.url ? "media" : playback?.kind;
   const activeSubtitles = activeServer?.subtitles || playback?.subtitles;
 
   const handlePlaybackError = useCallback(() => {
-    if (playback && selectedServer < playback.servers.length - 1) {
+    setStreamReady(false);
+    if (displayedServers.length > 0 && selectedServer < displayedServers.length - 1) {
       setSelectedServer((current) => current + 1);
       setError("");
       return;
     }
+    const nextProv = workingProviders.find((p) => p !== provider);
+    if (nextProv) {
+      setProvider(nextProv);
+      setError("");
+      return;
+    }
     setError("This server could not play the video. Try switching server or provider.");
-  }, [playback, selectedServer]);
+  }, [displayedServers.length, provider, selectedServer, workingProviders]);
+
+  useEffect(() => {
+    if (loadingPlayback || !activeSourceUrl || activeSourceKind !== "media" || streamReady) return;
+    const timer = window.setTimeout(() => {
+      handlePlaybackError();
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [activeSourceKind, activeSourceUrl, handlePlaybackError, loadingPlayback, streamReady]);
 
   const selectEpisode = (number: number) => {
     setEpisode(number);
@@ -282,9 +359,8 @@ export default function AniVexaPage() {
                     subtitles={activeSubtitles}
                     engine={playerEngine}
                     autoPlay={autoPlay}
-                    onEnded={() => {
-                      if (autoNext && nextEp) selectEpisode(nextEp.number);
-                    }}
+                    onReady={handleVideoReady}
+                    onEnded={handleVideoEnded}
                     onError={handlePlaybackError}
                   />
                 )}
@@ -465,12 +541,15 @@ export default function AniVexaPage() {
                       onChange={(e) => selectProvider(e.target.value as AniVexaProvider)}
                       className="bg-transparent font-semibold capitalize text-white focus:outline-none"
                     >
-                      {ANIVEXA_PROVIDERS.map((p) => (
+                      {(workingProviders.length > 0 ? workingProviders : [provider]).map((p) => (
                         <option key={p} value={p} className="bg-[#0c0c0f]">
                           {p}
                         </option>
                       ))}
                     </select>
+                    {verifyingProviders && (
+                      <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />
+                    )}
                     <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-emerald-300">
                       {mode}
                     </span>
@@ -478,22 +557,27 @@ export default function AniVexaPage() {
                 </div>
               </div>
 
-              {/* Individual Video Servers inside active provider */}
-              {playback?.servers && playback.servers.length > 0 && (
+              {(displayedServers.length > 0 || verifyingServers) && (
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {playback.servers.map((srv, idx) => (
+                  {verifyingServers && (
+                    <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground mr-1">
+                      <Loader2 className="h-3 w-3 animate-spin" /> Checking servers...
+                    </span>
+                  )}
+                  {displayedServers.map((srv, idx) => (
                     <button
                       key={`${srv.name}-${idx}`}
                       type="button"
                       onClick={() => {
                         setSelectedServer(idx);
+                        setStreamReady(false);
                         setError("");
                       }}
                       className={cn(
                         "rounded-md border px-2.5 py-1 text-[11px] font-medium transition",
                         idx === selectedServer
-                          ? "border-white bg-white text-black font-semibold"
-                          : "border-white/10 bg-white/[0.03] text-white/65 hover:text-white",
+                          ? "border-primary bg-primary text-primary-foreground font-semibold"
+                          : "border-border/50 bg-background/40 text-muted-foreground hover:text-foreground",
                       )}
                     >
                       {srv.name}
@@ -511,15 +595,6 @@ export default function AniVexaPage() {
                 </span>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="inline-flex items-center rounded-lg border border-white/10 bg-white/[0.03]">
-                    <button type="button" className="flex items-center gap-1 px-2.5 py-1 text-xs text-white/70 hover:text-white">
-                      <ThumbsUp className="h-3.5 w-3.5" /> 0
-                    </button>
-                    <span className="h-3.5 w-px bg-white/10" />
-                    <button type="button" className="px-2.5 py-1 text-xs text-white/70 hover:text-white">
-                      <ThumbsDown className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
                   <button
                     type="button"
                     onClick={() => {
@@ -536,13 +611,6 @@ export default function AniVexaPage() {
                     className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/15 px-3 py-1 text-xs font-medium text-emerald-300 hover:bg-emerald-500/25"
                   >
                     <Download className="h-3.5 w-3.5" /> Download
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => toast({ title: "Reported", description: "Try switching server or provider above." })}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.03] px-2.5 py-1 text-xs text-white/60 hover:text-white"
-                  >
-                    <Flag className="h-3.5 w-3.5" /> Report
                   </button>
                 </div>
               </div>
@@ -863,7 +931,7 @@ export default function AniVexaPage() {
         thumbnail={animeInfo?.anime.poster || currentEpisode?.image}
         mode={mode}
         onModeChange={selectMode}
-        servers={playback?.servers || []}
+        servers={displayedServers}
         selectedServerIndex={selectedServer}
         onSelectServer={(idx) => {
           setSelectedServer(idx);

@@ -57,6 +57,9 @@ export default function HindiWatch() {
   const [epSearch, setEpSearch] = useState("");
   const [downloadOpen, setDownloadOpen] = useState(false);
   const [playerEngine, setPlayerEngine] = useState<VideoPlayerEngine>(getPreferredPlayer);
+  const [streamReady, setStreamReady] = useState(false);
+  const [workingSources, setWorkingSources] = useState<DeltaSource[]>([...DELTA_SOURCES]);
+  const [verifyingSources, setVerifyingSources] = useState(false);
 
   useEffect(() => {
     if (!id) return;
@@ -80,6 +83,18 @@ export default function HindiWatch() {
       })
       .catch(() => setEpisodes([]))
       .finally(() => setLoadingEpisodes(false));
+    setVerifyingSources(true);
+    Promise.all(
+      DELTA_SOURCES.map(async (src) => {
+        const res = await fetchDeltaEpisodes(id, src);
+        return res.source === src && res.episodes.length > 0 ? src : null;
+      }),
+    )
+      .then((list) => {
+        const ok = list.filter((x): x is DeltaSource => Boolean(x));
+        if (ok.length > 0) setWorkingSources(ok);
+      })
+      .finally(() => setVerifyingSources(false));
   }, [id]);
 
   const loadStream = useCallback(
@@ -115,8 +130,31 @@ export default function HindiWatch() {
 
   useEffect(() => {
     if (episodes.length === 0) return;
+    setStreamReady(false);
     void loadStream(source, episodeNum, mode, selectedServerName || undefined);
   }, [episodes.length, episodeNum, mode, source]);
+
+  const handleDeltaPlaybackError = useCallback(() => {
+    setStreamReady(false);
+    const list = watchData?.availableServers || [];
+    const curIdx = list.indexOf(watchData?.server || "");
+    if (curIdx >= 0 && curIdx < list.length - 1) {
+      void loadStream(source, episodeNum, mode, list[curIdx + 1]);
+      return;
+    }
+    const nextSource = workingSources.find((s) => s !== source);
+    if (nextSource) {
+      void changeSource(nextSource);
+    }
+  }, [episodeNum, loadStream, mode, source, watchData?.availableServers, watchData?.server, workingSources]);
+
+  useEffect(() => {
+    if (loadingWatch || (!watchData?.hlsProxyUrl && !watchData?.m3u8) || streamReady) return;
+    const timer = window.setTimeout(() => {
+      handleDeltaPlaybackError();
+    }, 6000);
+    return () => window.clearTimeout(timer);
+  }, [handleDeltaPlaybackError, loadingWatch, streamReady, watchData?.hlsProxyUrl, watchData?.m3u8]);
 
   const selectEpisode = (num: number) => {
     setEpisodeNum(num);
@@ -202,6 +240,8 @@ export default function HindiWatch() {
                     poster={animeInfo?.anime.banner || animeInfo?.anime.poster}
                     subtitles={subtitles}
                     engine={playerEngine}
+                    onReady={() => setStreamReady(true)}
+                    onError={handleDeltaPlaybackError}
                   />
                 )}
                 {!loadingWatch && !watchData && (
@@ -303,12 +343,15 @@ export default function HindiWatch() {
                       onChange={(e) => void changeSource(e.target.value as DeltaSource)}
                       className="bg-transparent font-semibold capitalize text-white focus:outline-none"
                     >
-                      {DELTA_SOURCES.map((s) => (
+                      {workingSources.map((s) => (
                         <option key={s} value={s} className="bg-[#0c0c0f]">
                           {s}
                         </option>
                       ))}
                     </select>
+                    {verifyingSources && (
+                      <Loader2 className="h-3 w-3 animate-spin text-muted-foreground" />
+                    )}
                   </div>
                 </div>
               </div>

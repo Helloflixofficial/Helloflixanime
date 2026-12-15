@@ -58,6 +58,7 @@ interface AniVexaVideoProps {
   subtitles?: AniVexaSubtitle[];
   engine?: VideoPlayerEngine;
   autoPlay?: boolean;
+  onReady?: () => void;
   onEnded?: () => void;
   onError?: () => void;
 }
@@ -67,10 +68,17 @@ function ArtPlayerView({
   poster,
   subtitles,
   autoPlay,
+  onReady,
   onEnded,
   onError,
 }: Omit<AniVexaVideoProps, "engine" | "title">) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const onReadyRef = useRef(onReady);
+  const onEndedRef = useRef(onEnded);
+  const onErrorRef = useRef(onError);
+  onReadyRef.current = onReady;
+  onEndedRef.current = onEnded;
+  onErrorRef.current = onError;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -115,6 +123,7 @@ function ArtPlayerView({
               url: defaultSub.url,
               type: defaultSub.format || "vtt",
               encoding: "utf-8",
+              escape: false,
               style: {
                 color: "#ffffff",
                 fontSize: "20px",
@@ -186,25 +195,27 @@ function ArtPlayerView({
             (artInstance as unknown as { hls?: Hls }).hls = hls;
             hlsInstance = hls;
             hls.on(Hls.Events.ERROR, (_event, data) => {
-              if (data.fatal) onError?.();
+              if (data.fatal) onErrorRef.current?.();
             });
           } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
             video.src = url;
           } else {
-            onError?.();
+            onErrorRef.current?.();
           }
         },
       },
     });
 
-    art.on("video:ended", () => onEnded?.());
-    art.on("error", () => onError?.());
+    art.on("video:canplay", () => onReadyRef.current?.());
+    art.on("ready", () => onReadyRef.current?.());
+    art.on("video:ended", () => onEndedRef.current?.());
+    art.on("error", () => onErrorRef.current?.());
 
     return () => {
       hlsInstance?.destroy();
       art.destroy(false);
     };
-  }, [autoPlay, onEnded, onError, poster, src, subtitles]);
+  }, [autoPlay, poster, src, subtitles]);
 
   return <div ref={containerRef} className="h-full w-full" />;
 }
@@ -215,6 +226,7 @@ function VidstackView({
   poster,
   subtitles,
   autoPlay,
+  onReady,
   onEnded,
   onError,
 }: Omit<AniVexaVideoProps, "engine">) {
@@ -227,6 +239,7 @@ function VidstackView({
       autoPlay={Boolean(autoPlay)}
       playsInline
       crossOrigin="anonymous"
+      onCanPlay={() => onReady?.()}
       onEnded={() => onEnded?.()}
       onError={() => onError?.()}
       className="h-full w-full bg-black"
@@ -254,10 +267,17 @@ function NativeHlsView({
   poster,
   subtitles,
   autoPlay,
+  onReady,
   onEnded,
   onError,
 }: Omit<AniVexaVideoProps, "engine">) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const onReadyRef = useRef(onReady);
+  const onEndedRef = useRef(onEnded);
+  const onErrorRef = useRef(onError);
+  onReadyRef.current = onReady;
+  onEndedRef.current = onEnded;
+  onErrorRef.current = onError;
 
   useEffect(() => {
     const video = videoRef.current;
@@ -265,30 +285,33 @@ function NativeHlsView({
 
     let hls: Hls | null = null;
     const hlsStream = isHlsUrl(src);
-    const handleError = () => onError?.();
-    const handleEnded = () => onEnded?.();
+    const handleError = () => onErrorRef.current?.();
+    const handleEnded = () => onEndedRef.current?.();
+    const handleCanPlay = () => onReadyRef.current?.();
 
     if (hlsStream && Hls.isSupported()) {
       hls = new Hls({ enableWorker: true, maxBufferLength: 30, maxMaxBufferLength: 60 });
       hls.loadSource(src);
       hls.attachMedia(video);
       hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (data.fatal) onError?.();
+        if (data.fatal) onErrorRef.current?.();
       });
     } else {
       video.src = src;
       video.addEventListener("error", handleError);
     }
+    video.addEventListener("canplay", handleCanPlay);
     video.addEventListener("ended", handleEnded);
 
     return () => {
       hls?.destroy();
       video.removeEventListener("error", handleError);
+      video.removeEventListener("canplay", handleCanPlay);
       video.removeEventListener("ended", handleEnded);
       video.removeAttribute("src");
       video.load();
     };
-  }, [onEnded, onError, src]);
+  }, [src]);
 
   return (
     <video
@@ -322,6 +345,7 @@ export default function AniVexaVideo({
   subtitles,
   engine = "artplayer",
   autoPlay = true,
+  onReady,
   onEnded,
   onError,
 }: AniVexaVideoProps) {
@@ -333,6 +357,7 @@ export default function AniVexaVideo({
         poster={poster}
         subtitles={subtitles}
         autoPlay={autoPlay}
+        onReady={onReady}
         onEnded={onEnded}
         onError={onError}
       />
@@ -347,6 +372,7 @@ export default function AniVexaVideo({
         poster={poster}
         subtitles={subtitles}
         autoPlay={autoPlay}
+        onReady={onReady}
         onEnded={onEnded}
         onError={onError}
       />
@@ -359,6 +385,7 @@ export default function AniVexaVideo({
       poster={poster}
       subtitles={subtitles}
       autoPlay={autoPlay}
+      onReady={onReady}
       onEnded={onEnded}
       onError={onError}
     />
