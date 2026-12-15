@@ -402,6 +402,8 @@ const WatchPage = () => {
                   <p className="text-center mb-2">
                     {loadingEpisodes
                       ? "Loading..."
+                      : episodes.length === 0
+                      ? "Playback unavailable — no episodes or streaming servers are available."
                       : servers.length === 0
                       ? "Loading servers..."
                       : "No stream available. Try another server."}

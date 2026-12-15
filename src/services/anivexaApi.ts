@@ -1,38 +1,46 @@
-import axios from "axios";
-import { ANIVEXA_API_URL } from "@/config/api";
-
 export const ANIVEXA_PROVIDERS = [
-  "mkissa",
+  "anihq",
   "reanime",
   "anikoto",
   "animegg",
-  "anineko",
-  "anidbapp",
-  "2dhive",
   "animenosub",
   "anizone",
-  "aniwaves",
-  "anibd",
-  "senshi",
+  "pahenime",
+  "animesalt",
   "kaa",
   "animedunya",
+  "animeonsen",
+  "anipm",
+  "animeheaven",
+  "mmani",
 ] as const;
 
 export type AniVexaProvider = (typeof ANIVEXA_PROVIDERS)[number];
 export type AniVexaMode = "sub" | "dub";
 
-interface AniVexaIndex {
-  name?: string;
-  cache?: boolean;
-  providers?: string[];
-  routes?: string[];
-}
-
 export interface AniVexaEpisode {
   number: number;
   id: string;
   title: string;
+  titleJapanese?: string;
+  titleRomanji?: string;
+  image?: string;
+  airDate?: string;
+  duration?: number;
+  score?: number | null;
+  filler?: boolean;
+  recap?: boolean;
+  uncensored?: boolean;
+  description?: string;
   provider?: string;
+}
+
+export interface AniVexaSubtitle {
+  url: string;
+  label: string;
+  srclang?: string;
+  format?: string;
+  default?: boolean;
 }
 
 export interface AniVexaPlayback {
@@ -40,137 +48,223 @@ export interface AniVexaPlayback {
   kind: "embed" | "media";
   mediaType?: string;
   servers: AniVexaServer[];
+  subtitles?: AniVexaSubtitle[];
 }
 
 export interface AniVexaServer {
   name: string;
   type?: string;
+  quality?: string;
+  audio?: string;
   url?: string;
   embed?: string;
+  isActive?: boolean;
+  subtitles?: AniVexaSubtitle[];
 }
 
-const api = axios.create({
-  baseURL: ANIVEXA_API_URL,
-  timeout: 12000,
-});
+export interface AniVexaMapData {
+  mappings?: {
+    id?: number;
+    title?: string;
+    type?: string;
+    format?: string;
+    episodes?: number;
+    malId?: number | null;
+    aniId?: number | null;
+    anidbId?: number | null;
+    kitsuId?: number | null;
+    imdbId?: string | null;
+    themoviedbId?: number | null;
+    thetvdbId?: number | null;
+    synonyms?: string[];
+  };
+}
 
-const isApiIndex = (data: unknown): data is AniVexaIndex => {
-  if (!data || typeof data !== "object") return false;
-  const value = data as AniVexaIndex;
-  return typeof value.name === "string" && Array.isArray(value.routes);
+interface RawAniVexaStream {
+  url?: string;
+  type?: string;
+  quality?: string;
+  audio?: string;
+  server?: string;
+  embed?: string;
+  referer?: string;
+  headers?: Record<string, string>;
+  playlist_key?: string;
+  key?: string;
+  isActive?: boolean;
+  subtitles?: AniVexaSubtitle[];
+}
+
+interface RawAniVexaEpisode {
+  id?: string;
+  number?: number;
+  title?: string;
+  titleJapanese?: string;
+  titleRomanji?: string;
+  image?: string;
+  airDate?: string;
+  duration?: number;
+  score?: number | null;
+  filler?: boolean;
+  recap?: boolean;
+  uncensored?: boolean;
+  description?: string;
+}
+
+const ANIVEXA_API_URL = String(import.meta.env.VITE_ANIVEXA_API_URL ?? "").trim().replace(/\/+$/, "");
+const ANIVEXA_PROXY_URL = String(import.meta.env.VITE_ANIVEXA_PROXY_URL ?? "").trim().replace(/\/+$/, "");
+
+const requireApiUrl = () => {
+  if (!ANIVEXA_API_URL) {
+    throw new Error("AniVexa API URL is not configured. Set VITE_ANIVEXA_API_URL in .env.");
+  }
+  return ANIVEXA_API_URL;
 };
 
-const isRecord = (value: unknown): value is Record<string, unknown> => Boolean(value) && typeof value === "object" && !Array.isArray(value);
-
-const assertPayload = (data: unknown) => {
-  if (isApiIndex(data)) {
-    throw new Error("AniVexa returned its route index instead of stream data");
+const fetchJson = async <T>(url: string, timeoutMs = 15000): Promise<T> => {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      const message = (data as { error?: string } | null)?.error || `AniVexa API HTTP ${response.status}`;
+      throw new Error(message);
+    }
+    return data as T;
+  } finally {
+    window.clearTimeout(timer);
   }
-  return data;
+};
+
+const buildProxiedUrl = (
+  targetUrl: string,
+  options?: { referer?: string; headers?: Record<string, string>; playlistKey?: string; server?: string },
+): string => {
+  if (!targetUrl) return "";
+  if (!ANIVEXA_PROXY_URL) return targetUrl;
+
+  const proxy = new URL(`${ANIVEXA_PROXY_URL}/proxy`);
+  proxy.searchParams.set("url", targetUrl);
+  if (options?.referer) {
+    proxy.searchParams.set("ref", options.referer);
+  }
+  if (options?.headers && Object.keys(options.headers).length > 0) {
+    proxy.searchParams.set("headers", JSON.stringify(options.headers));
+  }
+  if (options?.playlistKey) {
+    proxy.searchParams.set("playlist_key", options.playlistKey);
+  }
+  if (options?.server === "HD-2") {
+    proxy.searchParams.set("unwrap", "flixcloud-hd2");
+  }
+  return proxy.toString();
+};
+
+const extractProviderEpisodes = (
+  payload: Record<string, unknown> | null | undefined,
+  provider: AniVexaProvider,
+  mode: AniVexaMode,
+): AniVexaEpisode[] => {
+  const providerData = payload?.[provider] as
+    | { episodes?: Record<string, RawAniVexaEpisode[]> }
+    | undefined;
+  const list = providerData?.episodes?.[mode];
+  if (!Array.isArray(list)) return [];
+
+  return list
+    .filter((item) => item && item.number !== undefined)
+    .map((item) => ({
+      number: Number(item.number),
+      id: String(item.id || `watch/${provider}/${mode}/${provider}-${item.number}`),
+      title: item.title || `Episode ${item.number}`,
+      titleJapanese: item.titleJapanese,
+      titleRomanji: item.titleRomanji,
+      image: item.image,
+      airDate: item.airDate,
+      duration: item.duration,
+      score: item.score,
+      filler: item.filler,
+      recap: item.recap,
+      uncensored: item.uncensored,
+      description: item.description,
+      provider,
+    }));
 };
 
 export const getAniVexaCapabilities = async () => {
-  const { data } = await api.get<AniVexaIndex>("/");
-  return {
-    name: data.name || "AniVexa API",
-    providers: data.providers?.length ? data.providers : [...ANIVEXA_PROVIDERS],
-    routes: data.routes || [],
-  };
+  const baseUrl = requireApiUrl();
+  return fetchJson<{ name: string; providers: string[]; routes: string[] }>(`${baseUrl}/capabilities`, 8000);
 };
 
 export const getAniVexaMap = async (anilistId: string | number) => {
-  const { data } = await api.get(`/map/${encodeURIComponent(anilistId)}`);
-  return assertPayload(data);
-};
-
-const readEpisodeList = (payload: unknown): AniVexaEpisode[] => {
-  const record = isRecord(payload) ? payload : {};
-  const data = isRecord(record.data) ? record.data : {};
-  const raw = Array.isArray(payload)
-    ? payload
-    : record.episodes || data.episodes || record.results || data.results || [];
-
-  return (Array.isArray(raw) ? raw : []).map((value: unknown, index: number) => {
-    const episode = isRecord(value) ? value : {};
-    const number = Number(episode.number ?? episode.episode ?? episode.episodeNumber ?? index + 1);
-    return {
-      number: Number.isFinite(number) ? number : index + 1,
-      id: String(episode.id ?? episode.episodeId ?? number),
-      title: String(episode.title ?? episode.name ?? `Episode ${number}`),
-      provider: episode.provider ? String(episode.provider) : undefined,
-    };
-  });
-};
-
-const readProviderEpisodes = (
-  payload: unknown,
-  provider: AniVexaProvider | undefined,
-  mode: AniVexaMode,
-): AniVexaEpisode[] => {
-  const root = isRecord(payload) ? payload : {};
-  const providerNames = provider ? [provider] : ANIVEXA_PROVIDERS;
-
-  for (const providerName of providerNames) {
-    const providerPayload = isRecord(root[providerName]) ? root[providerName] : undefined;
-    if (!providerPayload) continue;
-
-    if (typeof providerPayload.error === "string") {
-      if (provider) throw new Error(providerPayload.error);
-      continue;
-    }
-
-    const episodeGroups = isRecord(providerPayload.episodes) ? providerPayload.episodes : {};
-    const rawEpisodes = episodeGroups[mode];
-    if (!Array.isArray(rawEpisodes)) continue;
-
-    return rawEpisodes
-      .map((value: unknown, index: number) => {
-        const episode = isRecord(value) ? value : {};
-        const number = Number(episode.number ?? episode.episode ?? index + 1);
-        return {
-          number: Number.isFinite(number) ? number : index + 1,
-          id: String(episode.id ?? ""),
-          title: String(episode.title ?? `Episode ${number}`),
-          provider: providerName,
-        };
-      })
-      .filter((item) => Boolean(item.id));
-  }
-
-  return readEpisodeList(payload);
+  const baseUrl = requireApiUrl();
+  return fetchJson<AniVexaMapData>(`${baseUrl}/map/${anilistId}`, 10000);
 };
 
 export const getAniVexaEpisodes = async (
   anilistId: string | number,
   provider?: AniVexaProvider,
   mode: AniVexaMode = "sub",
-) => {
-  const endpoint = provider ? `/episodes/${provider}/${encodeURIComponent(anilistId)}` : `/episodes/${encodeURIComponent(anilistId)}`;
-  const { data } = await api.get(endpoint, { params: { map: true } });
-  return readProviderEpisodes(assertPayload(data), provider, mode);
+): Promise<AniVexaEpisode[]> => {
+  const baseUrl = ANIVEXA_API_URL;
+  if (!baseUrl) return [];
+
+  if (provider) {
+    const data = await fetchJson<Record<string, unknown>>(
+      `${baseUrl}/episodes/${provider}/${anilistId}?map=false`,
+      12000,
+    );
+    return extractProviderEpisodes(data, provider, mode);
+  }
+
+  const data = await fetchJson<Record<string, unknown>>(`${baseUrl}/episodes/${anilistId}`, 15000);
+  for (const item of ANIVEXA_PROVIDERS) {
+    const episodes = extractProviderEpisodes(data, item, mode);
+    if (episodes.length > 0) return episodes;
+  }
+  return [];
 };
 
 export const getAniVexaEpisodesWithFallback = async (
   anilistId: string | number,
   preferredProvider: AniVexaProvider,
   mode: AniVexaMode,
-) => {
+): Promise<{ episodes: AniVexaEpisode[]; provider: AniVexaProvider }> => {
+  const baseUrl = requireApiUrl();
+
+  // 1. Try the preferred provider first
   try {
-    const episodes = await getAniVexaEpisodes(anilistId, preferredProvider, mode);
-    if (episodes.length > 0) return { episodes, provider: preferredProvider };
+    const data = await fetchJson<Record<string, unknown>>(
+      `${baseUrl}/episodes/${preferredProvider}/${anilistId}?map=false`,
+      10000,
+    );
+    const episodes = extractProviderEpisodes(data, preferredProvider, mode);
+    if (episodes.length > 0) {
+      return { episodes, provider: preferredProvider };
+    }
   } catch {
-    // Try the remaining documented providers below.
+    // Fall through to parallel provider lookup
   }
 
-  const fallbackProviders = ANIVEXA_PROVIDERS.filter((item) => item !== preferredProvider);
+  // 2. Race remaining providers in parallel so the first working provider returns immediately
+  const others = ANIVEXA_PROVIDERS.filter((item) => item !== preferredProvider);
   try {
-    return await Promise.any(fallbackProviders.map(async (provider) => {
-      const episodes = await getAniVexaEpisodes(anilistId, provider, mode);
-      if (episodes.length === 0) throw new Error(`No ${mode.toUpperCase()} episodes on ${provider}`);
-      return { episodes, provider };
-    }));
+    return await Promise.any(
+      others.map(async (candidate) => {
+        const data = await fetchJson<Record<string, unknown>>(
+          `${baseUrl}/episodes/${candidate}/${anilistId}?map=false`,
+          15000,
+        );
+        const episodes = extractProviderEpisodes(data, candidate, mode);
+        if (episodes.length === 0) {
+          throw new Error(`No ${mode.toUpperCase()} episodes on ${candidate}`);
+        }
+        return { episodes, provider: candidate };
+      }),
+    );
   } catch {
-    throw new Error(`AniVexa has no ${mode.toUpperCase()} episodes for AniList ID ${anilistId} on any provider.`);
+    return { episodes: [], provider: preferredProvider };
   }
 };
 
@@ -187,130 +281,85 @@ export const getAniVexaWatchUrl = ({
   episode: number | string;
   episodeId?: string;
 }) => {
-  if (episodeId?.startsWith("watch/")) return `${ANIVEXA_API_URL}/${episodeId}`;
-  return `${ANIVEXA_API_URL}/watch/${provider}/${encodeURIComponent(anilistId)}/${mode}/${provider}-${encodeURIComponent(episode)}`;
-};
-
-const isHttpUrl = (value: unknown): value is string => typeof value === "string" && /^https?:\/\//i.test(value);
-const isMediaUrl = (value: string) => /\.(m3u8|mp4|webm|mpd|mkv)(?:$|[?#])/i.test(value);
-
-const findPlaybackCandidate = (value: unknown, depth = 0): { url: string; mediaType?: string } | null => {
-  if (depth > 5 || value === null || value === undefined) return null;
-  if (isHttpUrl(value)) return { url: value };
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const candidate = findPlaybackCandidate(item, depth + 1);
-      if (candidate) return candidate;
-    }
-    return null;
-  }
-  if (typeof value !== "object") return null;
-
-  const record = value as Record<string, unknown>;
-  const preferredKeys = ["url", "file", "src", "source", "stream", "streamUrl", "embed", "iframe", "link"];
-  for (const key of preferredKeys) {
-    const candidate = findPlaybackCandidate(record[key], depth + 1);
-    if (candidate) {
-      const mediaType = typeof record.type === "string" ? record.type : typeof record.mime === "string" ? record.mime : undefined;
-      return { ...candidate, mediaType: candidate.mediaType || mediaType };
+  if (!ANIVEXA_API_URL) return "";
+  if (episodeId) {
+    const cleaned = episodeId.replace(/^\/+/, "");
+    if (cleaned.startsWith("watch/")) {
+      return `${ANIVEXA_API_URL}/${cleaned}`;
     }
   }
-  for (const item of Object.values(record)) {
-    const candidate = findPlaybackCandidate(item, depth + 1);
-    if (candidate) return candidate;
-  }
-  return null;
+  return `${ANIVEXA_API_URL}/watch/${provider}/${anilistId}/${mode}/${provider}-${episode}`;
 };
 
-export const resolveAniVexaPlayback = async ({
-  provider,
-  anilistId,
-  mode = "sub",
-  episode,
-  episodeId,
-}: {
+export const resolveAniVexaPlayback = async (params: {
   provider: AniVexaProvider;
   anilistId: string | number;
   mode?: AniVexaMode;
   episode: number | string;
   episodeId?: string;
 }): Promise<AniVexaPlayback> => {
-  const watchUrl = getAniVexaWatchUrl({ provider, anilistId, mode, episode, episodeId });
-  const response = await api.get<string>(watchUrl.replace(ANIVEXA_API_URL, ""), { responseType: "text" });
-  const contentType = String(response.headers["content-type"] || "").toLowerCase();
-  const raw = response.data;
-
-  if (contentType.includes("text/html")) return { url: watchUrl, kind: "embed", servers: [{ name: provider, embed: watchUrl }] };
-
-  let payload: unknown = raw;
-  if (typeof raw === "string") {
-    try {
-      payload = JSON.parse(raw);
-    } catch {
-      if (isHttpUrl(raw.trim())) payload = raw.trim();
-    }
+  const watchUrl = getAniVexaWatchUrl(params);
+  if (!watchUrl) {
+    throw new Error("AniVexa API URL is not configured. Set VITE_ANIVEXA_API_URL in .env.");
   }
 
-  if (isApiIndex(payload)) throw new Error("AniVexa returned its route index instead of a playback source");
-  const record = isRecord(payload) ? payload : {};
-  const streams = Array.isArray(record.streams) ? record.streams.filter(isRecord) : [];
-  const allServers = Array.isArray(record.allServers) ? record.allServers.filter(isRecord) : [];
-  const embeds = Array.isArray(record.embeds) ? record.embeds.filter(isRecord) : [];
-  const sources = Array.isArray(record.sources) ? record.sources.filter(isRecord) : [];
-  const orderedSources = [...sources].sort((left, right) => {
-    const leftDirect = String(left.type || "").toLowerCase() !== "iframe" || isMediaUrl(String(left.extractedUrl || ""));
-    const rightDirect = String(right.type || "").toLowerCase() !== "iframe" || isMediaUrl(String(right.extractedUrl || ""));
-    if (leftDirect !== rightDirect) return rightDirect ? 1 : -1;
-    const leftIframe = String(left.type || "").toLowerCase() === "iframe" ? 1 : 0;
-    const rightIframe = String(right.type || "").toLowerCase() === "iframe" ? 1 : 0;
-    if (leftIframe !== rightIframe) return rightIframe - leftIframe;
-    return Number(right.priority || 0) - Number(left.priority || 0);
-  });
-  const sourceServers: AniVexaServer[] = orderedSources.map((item, index) => {
-    const sourceUrl = isHttpUrl(item.url) ? item.url : isHttpUrl(item.extractedUrl) ? item.extractedUrl : undefined;
-    const isIframe = String(item.type || "").toLowerCase() === "iframe";
-    const extractedMediaUrl = isHttpUrl(item.extractedUrl) && isMediaUrl(item.extractedUrl) ? item.extractedUrl : undefined;
-    return {
-      name: String(item.name || `Server ${index + 1}`),
-      type: String(item.extractedType || item.type || ""),
-      url: extractedMediaUrl || (isIframe ? undefined : sourceUrl),
-      embed: isIframe && !extractedMediaUrl ? sourceUrl : undefined,
-    };
-  });
-  const servers: AniVexaServer[] = streams.length
-    ? streams.map((item, index: number) => {
-      const isEmbedStream = String(item.type || "").toLowerCase() === "embed" || String(item.type || "").toLowerCase() === "iframe";
+  const data = await fetchJson<{
+    streams?: RawAniVexaStream[];
+    subtitles?: AniVexaSubtitle[];
+    error?: string;
+  }>(watchUrl, 20000);
+  const rawStreams = Array.isArray(data?.streams) ? data.streams : [];
+  const topSubtitles = Array.isArray(data?.subtitles)
+    ? data.subtitles.map((sub) => ({
+        ...sub,
+        url: buildProxiedUrl(sub.url),
+      }))
+    : undefined;
+
+  const servers: AniVexaServer[] = rawStreams
+    .map((stream, index) => {
+      const isEmbed = stream.type === "embed" || (!stream.url && Boolean(stream.embed));
+      const mediaUrl =
+        !isEmbed && stream.url
+          ? buildProxiedUrl(stream.url, {
+              referer: stream.referer,
+              headers: stream.headers,
+              playlistKey: stream.playlist_key || stream.key,
+              server: stream.server,
+            })
+          : undefined;
+      const streamSubs = Array.isArray(stream.subtitles)
+        ? stream.subtitles.map((sub) => ({
+            ...sub,
+            url: buildProxiedUrl(sub.url, { referer: stream.referer }),
+          }))
+        : topSubtitles;
       return {
-        name: String(item.server || allServers[index]?.name || embeds[index]?.name || `Server ${index + 1}`),
-        type: item.audio ? String(item.audio) : String(item.type || allServers[index]?.type || ""),
-        url: !isEmbedStream && isHttpUrl(item.url) ? item.url : undefined,
-        embed: isEmbedStream && isHttpUrl(item.url) ? item.url : isHttpUrl(item.embed) ? item.embed : isHttpUrl(allServers[index]?.embed) ? allServers[index].embed : undefined,
+        name: stream.server || `Server ${index + 1}`,
+        type: stream.type,
+        quality: stream.quality,
+        audio: stream.audio,
+        url: mediaUrl,
+        embed: isEmbed ? stream.embed || stream.url : undefined,
+        isActive: stream.isActive,
+        subtitles: streamSubs,
       };
     })
-      : allServers.length
-        ? allServers.map((item, index: number) => ({ name: String(item.name || `Server ${index + 1}`), type: item.type ? String(item.type) : undefined, embed: isHttpUrl(item.embed) ? item.embed : undefined, url: isHttpUrl(item.url) ? item.url : undefined }))
-      : embeds.length
-        ? embeds.map((item, index: number) => ({ name: String(item.name || `Server ${index + 1}`), type: item.type ? String(item.type) : undefined, embed: isHttpUrl(item.url) ? item.url : undefined }))
-        : sourceServers;
-  // AniVexa's HLS tokens can be bound to the API server IP. Prefer the
-  // provider's browser-safe embed URL; only fall back to direct media when an
-  // embed was not returned.
-  const candidate = [
-    sourceServers.find((item) => item.embed)?.embed,
-    streams[0]?.embed,
-    allServers[0]?.embed,
-    embeds[0]?.url,
-    sourceServers.find((item) => item.url)?.url,
-    streams[0]?.url,
-    record.stream_url,
-  ].find(isHttpUrl) || findPlaybackCandidate(payload)?.url;
-  if (!candidate) throw new Error("AniVexa did not return a playable source");
+    .filter((server) => Boolean(server.url || server.embed))
+    // Prefer ad-free direct media streams (HLS/MP4) before iframe embeds
+    .sort((a, b) => Number(Boolean(b.url)) - Number(Boolean(a.url)));
+
+  const primary = servers[0];
+  if (!primary) {
+    throw new Error(data?.error || "No playable streams were returned by AniVexa.");
+  }
 
   return {
-    url: candidate,
-    kind: sourceServers.some((item) => item.embed) || streams[0]?.embed || allServers[0]?.embed || embeds[0]?.url ? "embed" : isMediaUrl(candidate) || /video|mpegurl|hls/i.test(String(streams[0]?.type || "")) ? "media" : "embed",
-    mediaType: streams[0]?.type ? String(streams[0].type) : sourceServers[0]?.type,
+    url: primary.url || primary.embed || "",
+    kind: primary.url ? "media" : "embed",
+    mediaType: primary.type,
     servers,
+    subtitles: primary.subtitles || topSubtitles,
   };
 };
 
@@ -324,4 +373,7 @@ export const getAniVexaStreamUrl = ({
   anilistId: string | number;
   mode?: AniVexaMode;
   episode: number | string;
-}) => `${ANIVEXA_API_URL}/stream/${provider}/${encodeURIComponent(anilistId)}/${mode}/${encodeURIComponent(episode)}`;
+}) => {
+  if (!ANIVEXA_API_URL) return "";
+  return `${ANIVEXA_API_URL}/stream/${provider}/${anilistId}/${mode}/${episode}`;
+};

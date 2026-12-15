@@ -1,100 +1,231 @@
-import axios from "axios";
-import { HINDI_API_BASE } from "@/config/api";
+import type { AnimeBasic } from "@/types/anime";
+import type { AniVexaSubtitle } from "@/services/anivexaApi";
 
-export interface HindiAnimeItem {
+export const DELTA_SOURCES = ["desidub", "anikoto", "animeheaven", "megaplay"] as const;
+export type DeltaSource = (typeof DELTA_SOURCES)[number];
+
+export interface DeltaEpisode {
+  num: number;
+  id: string;
   title: string;
-  slug: string;
-  url?: string;
-  thumbnail: string;
-  categories?: string[];
 }
 
-export interface HindiEpisodeServer {
-  name: string;
-  url: string;
-  language: string;
+export interface DeltaWatchResponse {
+  anilistId?: number;
+  malId?: number;
+  title?: string;
+  episode?: number;
+  type?: "sub" | "dub";
+  source?: string;
+  server?: string;
+  availableServers?: string[];
+  embedUrl?: string;
+  m3u8?: string;
+  hlsProxyUrl?: string;
+  playbackMode?: string;
+  iframeOnly?: boolean;
+  subtitles?: Array<{ url: string; lang?: string; default?: boolean }>;
+  intro?: { start: number; end: number } | null;
+  outro?: { start: number; end: number } | null;
 }
 
-export interface HindiEpisode {
-  number: number;
-  title: string;
-  servers: HindiEpisodeServer[];
+export interface DeltaInfoResponse {
+  anilistId?: number;
+  malId?: number;
+  title?: string;
+  episodeCount?: number;
+  siteIds?: Record<string, string>;
 }
 
-export interface HindiAnimeDetail {
-  title: string;
-  slug: string;
-  thumbnail: string;
-  description: string;
-  rating?: string;
-  episodes: HindiEpisode[];
-}
+const DELTA_URL = String(import.meta.env.VITE_DELTA_URL ?? "").trim().replace(/\/+$/, "");
 
-const api = axios.create({ baseURL: HINDI_API_BASE, timeout: 30000 });
-const isJunkTitle = (title: string) => title.toLowerCase().includes("anime hindi world") || title.includes("𝔸𝕟𝕚𝕞𝕖 ℍ𝕚𝕟𝕕𝕚");
+const cleanHtml = (text?: string) =>
+  text?.replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim() || "";
 
-const cleanTitle = (title: string, slug: string) =>
-  !title || isJunkTitle(title)
-    ? slug.replace(/-/g, " ").replace(/\b\w/g, (character) => character.toUpperCase())
-    : title;
-
-const normalizeItem = (item: Record<string, unknown>): HindiAnimeItem => {
-  const slug = String(item.slug || "");
-  return {
-    title: cleanTitle(String(item.title || ""), slug),
-    slug,
-    url: typeof item.url === "string" ? item.url : undefined,
-    thumbnail: String(item.poster || item.thumbnail || item.image || "/placeholder.svg"),
-    categories: Array.isArray(item.categories) ? item.categories.filter((value): value is string => typeof value === "string") : [],
-  };
+const extractAniListIdFromMedia = (media: {
+  id?: number;
+  idMal?: number;
+  bannerImage?: string;
+  coverImage?: { extraLarge?: string; large?: string };
+}): string => {
+  if (media.id) return String(media.id);
+  const url = media.bannerImage || media.coverImage?.extraLarge || media.coverImage?.large || "";
+  const match = url.match(/\/(?:bx|b|n)?(\d+)-/);
+  if (match?.[1]) return match[1];
+  if (media.idMal) return `mal-${media.idMal}`;
+  return "";
 };
 
-const getData = async (path: string, title?: string) => {
-  const { data } = await api.get(path, title ? { params: { title } } : undefined);
-  return data?.data;
+const fetchDeltaJson = async <T>(path: string, timeoutMs = 15000): Promise<T> => {
+  if (!DELTA_URL) {
+    throw new Error("VITE_DELTA_URL is not configured in .env");
+  }
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${DELTA_URL}${path}`, { signal: controller.signal });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      const msg = (data as { error?: string } | null)?.error || `Delta API HTTP ${res.status}`;
+      throw new Error(msg);
+    }
+    return data as T;
+  } finally {
+    window.clearTimeout(timer);
+  }
 };
 
-export const fetchHindiHome = async (): Promise<HindiAnimeItem[]> => {
-  const data = await getData("/home");
-  const featured = Array.isArray(data?.featured) ? data.featured : [];
-  return featured
-    .filter((item: unknown): item is Record<string, unknown> => Boolean(item && typeof item === "object" && "slug" in item))
-    .map(normalizeItem);
+export const fetchDeltaSeason = async (): Promise<AnimeBasic[]> => {
+  if (!DELTA_URL) return [];
+  const data = await fetchDeltaJson<{
+    media?: Array<{
+      id?: number;
+      idMal?: number;
+      title?: { romaji?: string; english?: string };
+      description?: string;
+      bannerImage?: string;
+      coverImage?: { large?: string; extraLarge?: string };
+      genres?: string[];
+      episodes?: number;
+      averageScore?: number;
+      format?: string;
+      status?: string;
+    }>;
+  }>("/api/anilist/season");
+
+  const list = Array.isArray(data?.media) ? data.media : [];
+  return list
+    .map((m): AnimeBasic | null => {
+      const id = extractAniListIdFromMedia(m);
+      if (!id) return null;
+      return {
+        id,
+        data_id: Number(id.replace(/\D/g, "")) || undefined,
+        title: m.title?.english || m.title?.romaji || "Untitled",
+        japanese_title: m.title?.romaji || "",
+        poster: m.coverImage?.extraLarge || m.coverImage?.large || "/placeholder.svg",
+        banner: m.bannerImage || m.coverImage?.extraLarge || m.coverImage?.large || "/placeholder.svg",
+        description: cleanHtml(m.description),
+        genres: m.genres || [],
+        score: m.averageScore ? m.averageScore / 10 : undefined,
+        ongoing: m.status === "RELEASING",
+        tvInfo: {
+          showType: m.format || "TV",
+          eps: m.episodes || undefined,
+        },
+      };
+    })
+    .filter((item): item is AnimeBasic => Boolean(item));
 };
 
-export const searchHindiAnime = async (query: string): Promise<HindiAnimeItem[]> => {
-  const data = await getData("/search", query);
-  return Array.isArray(data?.animeList)
-    ? data.animeList
-        .filter((item: unknown): item is Record<string, unknown> => Boolean(item && typeof item === "object"))
-        .map(normalizeItem)
+export const searchDeltaAnime = async (query: string): Promise<AnimeBasic[]> => {
+  if (!DELTA_URL || !query.trim()) return [];
+  const data = await fetchDeltaJson<{
+    results?: Array<{
+      id?: number;
+      malId?: number;
+      title?: string;
+      coverImage?: string;
+      episodes?: number;
+      status?: string;
+      format?: string;
+    }>;
+  }>(`/api/search?q=${encodeURIComponent(query.trim())}`);
+
+  const results = Array.isArray(data?.results) ? data.results : [];
+  return results
+    .filter((r) => Boolean(r.id || r.malId))
+    .map((r) => ({
+      id: r.id ? String(r.id) : `mal-${r.malId}`,
+      data_id: r.id || r.malId,
+      title: r.title || "Untitled",
+      poster: r.coverImage || "/placeholder.svg",
+      banner: r.coverImage || "/placeholder.svg",
+      ongoing: r.status === "RELEASING",
+      tvInfo: {
+        showType: r.format || "TV",
+        eps: r.episodes || undefined,
+      },
+    }));
+};
+
+export const fetchDeltaInfo = async (id: string): Promise<DeltaInfoResponse | null> => {
+  if (!DELTA_URL || !id) return null;
+  const queryParam = id.startsWith("mal-")
+    ? `malId=${encodeURIComponent(id.replace("mal-", ""))}`
+    : `anilistId=${encodeURIComponent(id)}`;
+  try {
+    return await fetchDeltaJson<DeltaInfoResponse>(`/api/info?${queryParam}`);
+  } catch {
+    return null;
+  }
+};
+
+export const fetchDeltaEpisodes = async (
+  id: string,
+  preferredSource: DeltaSource = "desidub",
+): Promise<{ source: DeltaSource; episodes: DeltaEpisode[]; title?: string; anilistId?: number }> => {
+  const queryParam = id.startsWith("mal-")
+    ? `malId=${encodeURIComponent(id.replace("mal-", ""))}`
+    : `anilistId=${encodeURIComponent(id)}`;
+
+  const candidates: DeltaSource[] = [
+    preferredSource,
+    ...DELTA_SOURCES.filter((s) => s !== preferredSource),
+  ];
+
+  for (const source of candidates) {
+    try {
+      const data = await fetchDeltaJson<{
+        anilistId?: number;
+        title?: string;
+        episodes?: DeltaEpisode[];
+      }>(`/api/episodes?${queryParam}&source=${source}`, 12000);
+      if (Array.isArray(data?.episodes) && data.episodes.length > 0) {
+        return {
+          source,
+          episodes: data.episodes,
+          title: data.title,
+          anilistId: data.anilistId,
+        };
+      }
+    } catch {
+      // Try next source
+    }
+  }
+
+  return { source: preferredSource, episodes: [] };
+};
+
+export const fetchDeltaWatch = async ({
+  source,
+  id,
+  ep,
+  type = "dub",
+  server,
+}: {
+  source: DeltaSource;
+  id: string;
+  ep: number | string;
+  type?: "sub" | "dub";
+  server?: string;
+}): Promise<DeltaWatchResponse> => {
+  const qs = server ? `?server=${encodeURIComponent(server)}` : "";
+  return fetchDeltaJson<DeltaWatchResponse>(
+    `/api/watch/${encodeURIComponent(source)}/${encodeURIComponent(id)}/${ep}/${type}${qs}`,
+    20000,
+  );
+};
+
+export const mapDeltaSubtitles = (
+  subs?: Array<{ url: string; lang?: string; default?: boolean }>,
+): AniVexaSubtitle[] =>
+  Array.isArray(subs)
+    ? subs.map((s) => ({
+        url: s.url,
+        label: s.lang || "Subtitle",
+        srclang: (s.lang || "en").slice(0, 2).toLowerCase(),
+        format: "vtt",
+        default: s.default,
+      }))
     : [];
-};
-
-export const fetchHindiAnimeDetail = async (slug: string): Promise<HindiAnimeDetail | null> => {
-  const data = await getData(`/anime/${encodeURIComponent(slug)}`);
-  if (!data || typeof data !== "object") return null;
-  const record = data as Record<string, unknown>;
-  return {
-    title: cleanTitle(String(record.title || ""), slug),
-    slug: String(record.slug || slug),
-    thumbnail: String(record.poster || record.thumbnail || record.image || "/placeholder.svg"),
-    description: String(record.description || ""),
-    rating: typeof record.rating === "string" ? record.rating : undefined,
-    episodes: Array.isArray(record.episodes)
-      ? record.episodes.map((episode: Record<string, unknown>) => ({
-          number: Number(episode.number || 0),
-          title: String(episode.title || `Episode ${episode.number || ""}`),
-          servers: Array.isArray(episode.servers)
-            ? episode.servers
-                .map((server: Record<string, unknown>) => ({
-                  name: String(server.name || "Server"),
-                  url: String(server.url || ""),
-                  language: String(server.language || "Hindi"),
-                }))
-                .filter((server: HindiEpisodeServer) => Boolean(server.url))
-            : [],
-        }))
-      : [],
-  };
-};

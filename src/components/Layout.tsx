@@ -2,6 +2,7 @@ import { ReactNode } from "react";
 import Header from "./Header";
 import BottomNavigation from "./BottomNavigation";
 import { AppSidebar } from "./AppSidebar";
+import FloatingDownloadWidget from "./player/FloatingDownloadWidget";
 import { SidebarProvider, SidebarInset } from "@/components/ui/sidebar";
 
 interface LayoutProps {
@@ -32,6 +33,7 @@ const Layout = ({ children }: LayoutProps) => {
         </div>
 
       </div>
+        <FloatingDownloadWidget />
     </SidebarProvider>
   );
 };

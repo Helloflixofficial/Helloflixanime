@@ -7,6 +7,7 @@ import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-route
 import Layout from "./components/Layout";
 import Index from "./pages/Index";
 import { AuthProvider, useAuth } from "./contexts/AuthProvider";
+import { DownloadManagerProvider } from "./contexts/DownloadManagerContext";
 
 // Lazy-load all non-critical pages
 const TVSeries = lazy(() => import("./pages/TVSeries"));
@@ -28,6 +29,7 @@ const Hindi = lazy(() => import("./pages/Hindi"));
 const HindiWatch = lazy(() => import("./pages/HindiWatch"));
 const AniVexaHome = lazy(() => import("./pages/AniVexaHome"));
 const AniVexaPage = lazy(() => import("./pages/AniVexaPage"));
+const Downloads = lazy(() => import("./pages/Downloads"));
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -63,6 +65,7 @@ const App = () => (
       <Sonner />
       <BrowserRouter>
         <AuthProvider>
+        <DownloadManagerProvider>
         <Layout>
           <Suspense fallback={<PageLoader />}>
             <Routes>
@@ -77,6 +80,7 @@ const App = () => (
               <Route path="/hindi/:slug" element={<HindiWatch />} />
               <Route path="/anivexa" element={<AniVexaHome />} />
               <Route path="/anivexa/:id" element={<AniVexaPage />} />
+              <Route path="/downloads" element={<Downloads />} />
               <Route path="/type/:format" element={<CategoryPage />} />
               <Route path="/search" element={<SearchPage />} />
               <Route path="/contact" element={<Contact />} />
@@ -91,6 +95,7 @@ const App = () => (
             </Routes>
           </Suspense>
         </Layout>
+        </DownloadManagerProvider>
         </AuthProvider>
       </BrowserRouter>
     </TooltipProvider>

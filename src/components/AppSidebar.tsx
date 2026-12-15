@@ -1,4 +1,4 @@
-import { Home, Film, Tv, Settings, HelpCircle, User, Play, X, ChevronDown, Compass, Clock, Sparkles, Languages, Clapperboard, Star, WandSparkles, MonitorPlay, Music2 } from "lucide-react";
+import { Download, Home, Film, Tv, Settings, HelpCircle, User, Play, X, ChevronDown, Compass, Clock, Sparkles, Languages, Clapperboard, Star, WandSparkles, MonitorPlay, Music2 } from "lucide-react";
 import { NavLink, Link } from "react-router-dom";
 import {
   Sidebar,
@@ -35,6 +35,7 @@ const getCategoriesData = () => [
     items: [
       { title: "Hindi Anime", url: "/hindi", icon: Languages },
       { title: "AniVexa Player", url: "/anivexa", icon: Compass },
+  { title: "Downloads", url: "/downloads", icon: Download },
     ],
   },
   {
